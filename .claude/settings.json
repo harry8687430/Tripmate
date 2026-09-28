@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(./dev.sh *)",
+      "Bash(python3 -m py_compile *)",
+      "Bash(docker compose *)",
+      "Bash(ls *)",
+      "Bash(grep *)",
+      "Bash(wc *)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./data/**)",
+      "Read(./web/node_modules/**)",
+      "Read(./web/dist/**)",
+      "Read(./web/package-lock.json)",
+      "Read(./**/*.tsbuildinfo)"
+    ]
+  }
+}
