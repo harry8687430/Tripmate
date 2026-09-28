@@ -441,20 +441,22 @@ async def upload_document(trip_id: str, file: UploadFile = File(...)):
     return {"ok": True, "document_id": document_id}
 
 
-def local_ai(prompt):
+def local_ai(system, prompt):
     base = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
-    body = json.dumps({"model": os.getenv("OLLAMA_MODEL", "qwen2.5:7b"), "prompt": prompt, "stream": False, "think": False, "options": {"num_ctx": int(os.getenv("OLLAMA_NUM_CTX", "16384"))}}).encode()
-    req = urllib.request.Request(base + "/api/generate", data=body, headers={"Content-Type": "application/json"})
+    options = {"num_ctx": int(os.getenv("OLLAMA_NUM_CTX", "8192")), "num_predict": int(os.getenv("OLLAMA_NUM_PREDICT", "1800")), "temperature": 0.4}
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
+    body = json.dumps({"model": os.getenv("OLLAMA_MODEL", "qwen2.5:7b"), "messages": messages, "stream": False, "think": False, "options": options}).encode()
+    req = urllib.request.Request(base + "/api/chat", data=body, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=300) as response:
         result = json.loads(response.read())
-    return result.get("response", ""), os.getenv("OLLAMA_MODEL", "local")
+    return result.get("message", {}).get("content", ""), os.getenv("OLLAMA_MODEL", "local")
 
 
-def claude_ai(prompt):
+def claude_ai(system, prompt):
     key = os.getenv("ANTHROPIC_API_KEY", "")
     if not key:
         raise RuntimeError("ANTHROPIC_API_KEY is not configured")
-    body = json.dumps({"model": os.getenv("CLAUDE_MODEL", "claude-3-5-haiku-latest"), "max_tokens": 1800, "messages": [{"role": "user", "content": prompt}]}).encode()
+    body = json.dumps({"model": os.getenv("CLAUDE_MODEL", "claude-3-5-haiku-latest"), "max_tokens": 1800, "system": system, "messages": [{"role": "user", "content": prompt}]}).encode()
     req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=body, headers={"Content-Type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01"})
     with urllib.request.urlopen(req, timeout=90) as response:
         result = json.loads(response.read())
@@ -467,20 +469,112 @@ def mock_ai(data):
     return f"{names}的初步共識建議：以廣島市區為基地，安排一天宮島、一天市區文化景點，保留半天彈性。\n\n目前收到的想法：{ideas}\n\n請先確認日期、步行量與住宿位置，再核對交通和票價。", "demo"
 
 
+PLAN_SYSTEM = """你是家庭旅遊規劃助理，一律使用繁體中文。
+使用者訊息是已整理好的旅程簡報：每位成員的條件已經合併（本次旅程設定優先於長期設定），「硬限制」必須遵守，「軟條件」盡量配合。
+規則：
+- 不可違反任何硬限制；軟條件若無法兼顧，說明取捨。
+- 成員之間有衝突時不要自行選邊，列入待討論並提出兩個兼顧方案；只有簡報中明寫的妥協意願才可引用，不要替人假設誰願意讓步。
+- 輸出前逐條檢查硬限制，例如「不想頻繁換住宿」代表整趟盡量同一住宿，改用當天來回。
+- 簡報沒提到的項目不需要特別安排，也不要重複列出所有條件。
+- 只推薦你確定真實存在且位於該地區的景點；不確定就寫類型（例如「市區美術館」）而不是編名字。價格、營業時間、交通時間一律標註（待確認）。
+- 精簡回答，總長度約 1200 字以內。"""
+
+PLAN_FORMAT = """請依以下格式輸出：
+## 1. 已達成共識
+（3–6 點，只寫會影響行程的重點）
+## 2. 待討論事項
+（成員衝突或資訊不足之處；沒有就寫「目前沒有」）
+## 3. 可行方案
+（2 個方案，各 2–3 行）
+## 4. 建議行程
+住宿：（整趟住宿安排，一行）
+（每天一行：日期｜上午／下午／晚上重點；相似的連續日可合併成一行，例如「04-01～04-03｜市區自由活動」）"""
+
+
+def merged_member_settings(data, member_id):
+    rows = [r for r in data["constraints"] if r["member_id"] == member_id]
+    items, meta = {}, {}
+    for scope in ["profile", "trip"]:
+        for row in rows:
+            if row["scope"] != scope:
+                continue
+            if row["category"] == "metadata":
+                try:
+                    values = json.loads(row["notes"] or "{}")
+                except json.JSONDecodeError:
+                    values = {}
+                meta.update({k: v for k, v in values.items() if v not in (None, "", [])})
+            else:
+                items[row["item_key"]] = row
+    return items, meta
+
+
+def plan_brief(data):
+    trip = data["trip"]
+    lines = [f"旅程：{trip['name']}", f"目的地：{trip['destination']}", f"日期範圍：{trip['start_date'] or '未定'} 至 {trip['end_date'] or '未定'}", f"幣別：{trip['currency']}"]
+    expectations = {p["member_id"]: p for p in data["trip_expectations"]}
+    unavailable_all = set()
+    for member in data["members"]:
+        items, meta = merged_member_settings(data, member["id"])
+        groups = {}
+        for row in items.values():
+            if row["severity"] == "neutral":
+                continue
+            polarity = CATEGORY_POLARITY.get(row["category"], "exclude")
+            hard = row["severity"] == "unacceptable"
+            title = {("exclude", True): "硬限制・絕對不能", ("exclude", False): "軟條件・盡量避開", ("include", True): "硬限制・一定要有", ("include", False): "軟條件・希望有"}[(polarity, hard)]
+            groups.setdefault(title, []).append(row["label"] + (f"（{row['notes']}）" if row["notes"] else ""))
+        lines.append(f"\n成員：{member['name']}" + ("（發起人）" if member["role"] == "owner" else ""))
+        for title in ["硬限制・絕對不能", "硬限制・一定要有", "軟條件・盡量避開", "軟條件・希望有"]:
+            if title in groups:
+                lines.append(f"- {title}：{'、'.join(groups[title])}")
+        if meta.get("walking_min") or meta.get("walking_max"):
+            lines.append(f"- 每日步數：{meta.get('walking_min', '?')}–{meta.get('walking_max', '?')} 步，偶爾最多 {meta.get('walking_occasional_max', '?')} 步")
+        if meta.get("budget_min") or meta.get("budget_max"):
+            lines.append(f"- 每人共同費用預算：{meta.get('budget_min', '?')}–{meta.get('budget_max', '?')} {trip['currency']}（含機票、住宿、交通、餐費、門票）")
+        if meta.get("unavailable_dates"):
+            unavailable_all.update(meta["unavailable_dates"])
+            lines.append(f"- 無法配合日期（硬限制）：{'、'.join(sorted(meta['unavailable_dates']))}")
+        if meta.get("maybe_dates"):
+            lines.append(f"- 勉強可以的日期：{'、'.join(sorted(meta['maybe_dates']))}")
+        exp = expectations.get(member["id"])
+        if exp:
+            for key, label in [("trip_goal", "本次期望"), ("exception", "本次例外"), ("compromise", "願意妥協"), ("diet", "飲食備註"), ("lodging", "住宿備註")]:
+                if exp.get(key):
+                    lines.append(f"- {label}：{exp[key]}")
+    if trip["start_date"] and trip["end_date"]:
+        try:
+            start, end = datetime.fromisoformat(trip["start_date"]).date(), datetime.fromisoformat(trip["end_date"]).date()
+            blocked = sorted(d for d in unavailable_all if trip["start_date"] <= d <= trip["end_date"])
+            lines.append(f"\n日期範圍共 {(end - start).days + 1} 天；範圍內有人無法配合的日期：{'、'.join(blocked) or '無'}。行程只能排在全員可配合的日期。")
+        except ValueError:
+            pass
+    if data["ideas"]:
+        lines.append("\n成員提出的想法：")
+        lines += [f"- {i['title']}" + (f"：{i['notes']}" if i["notes"] else "") + (f" {i['url']}" if i["url"] else "") for i in data["ideas"]]
+    if data["days"]:
+        lines.append("\n已排定的行程：")
+        lines += [f"- {d['day_date']} {d['title']}：{'、'.join(map(str, d['items']))}" for d in data["days"]]
+    if data["budgets"]:
+        lines.append("\n預算項目：")
+        lines += [f"- {b['label']} {b['amount']} {b['currency']}" for b in data["budgets"]]
+    summaries = [d for d in data["documents"] if d["summary"] and not d["summary"].startswith("尚未摘要")]
+    if summaries:
+        lines.append("\n文件摘要：")
+        lines += [f"- {d['filename']}：{d['summary']}" for d in summaries]
+    return "\n".join(lines)
+
+
 @app.post("/api/trips/{trip_id}/ai/plan")
 def generate_plan(trip_id: str):
     data = trip_payload(trip_id)
-    prompt = """請用繁體中文協助家庭規劃日本廣島旅行。
-資料規則：profiles 是每個人的長期通例；trip_expectations 與 constraints 是這次旅程的明確期望與例外，優先級高於 profiles。例如長期不吃海鮮，但本次期望吃牡蠣，應採用本次期望。constraints 的 severity 意思依分類方向而定，請對照 constraint_meanings：polarity 為 exclude 的分類（飲食、活動）選項是要避開的東西，unacceptable 代表絕對不能安排；polarity 為 include 的分類（旅遊目的、住宿、交通）選項是想要的條件，unacceptable 代表一定要做到。avoid 皆為軟條件，neutral 不需特別安排。過敏、完全不能接受、一定要的條件與無法配合日期是硬限制。預算依 constraint_meanings.budget 解讀。
-如果不同成員的本次期望或不可妥協需求衝突，不要自行選邊，請列為「待討論事項」，並提出至少兩個盡可能兼顧的方案；同時指出哪些成員可以選擇妥協。只有使用者明確提供的妥協意願才可採用，不要替人假設。
-請整理成：1. 已達成共識 2. 待討論衝突 3. 可行方案 4. 建議行程。所有價格與交通資訊需標記為待確認。
-""" + json.dumps(data, ensure_ascii=False, default=str)
+    prompt = plan_brief(data) + "\n\n" + PLAN_FORMAT
     provider = os.getenv("AI_PROVIDER", "mock")
     try:
         if provider == "ollama":
-            result, model = local_ai(prompt)
+            result, model = local_ai(PLAN_SYSTEM, prompt)
         elif provider == "claude":
-            result, model = claude_ai(prompt)
+            result, model = claude_ai(PLAN_SYSTEM, prompt)
         else:
             result, model = mock_ai(data)
     except Exception as exc:
