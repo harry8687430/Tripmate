@@ -34,7 +34,7 @@ The Docker image now builds `web/` inside a Node build stage. Do not restore a d
 
 ## Environment
 
-- Claude Code runs in WSL (Ubuntu); Docker Desktop and Ollama run on Windows.
+- Claude Code runs in WSL (Ubuntu) as user `qq` (native install in `~/.local/bin`); Docker Desktop and Ollama run on Windows. Do not run it as root: root-created files under `/mnt/c` become read-only for `qq`, and `chown` has no effect there.
 - Ollama listens on `0.0.0.0:11434` (Windows user env `OLLAMA_HOST`); the container reaches it via `host.docker.internal`. Model: `qwen3:14b`, called with `think: false` and `num_ctx` 16384 (4096 truncates the prompt).
 - `web/node_modules` was installed on Windows; host-side `npm run build` fails in WSL. Verify frontend with `./dev.sh build`.
 - Docker needs WSL integration for Ubuntu enabled; without it `/mnt/c` bind mounts point at an empty directory inside the Docker VM.
