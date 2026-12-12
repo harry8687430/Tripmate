@@ -1,83 +1,83 @@
-# Family Trip Planner Brief
+# 家庭旅行規劃器 專案簡述（Project Brief）
 
-Use this file as the short source of truth for product decisions. Keeping it current reduces repeated explanation and token use.
+本檔案是產品決策的簡要權威來源。保持更新可以減少重複說明與 token 消耗。
 
-## Goal
-Help a family turn scattered trip ideas into a shared, practical itinerary with budget, documents, and AI-assisted planning. The first real use case is a Hiroshima family trip planned for late March / early April 2027.
+## 目標
+幫助一個家庭把零散的旅行想法，轉化成共享且實用的行程，包含預算、文件與 AI 輔助規劃。第一個實際使用情境是 2027 年 3 月底／4 月初的廣島家庭旅行。
 
-## Product principles
-- Family-first: optimize for low-friction collaboration and older family members, not feature breadth.
-- Private by default: a trip is visible only to invited members.
-- Human-confirmed: AI suggests and organizes; people confirm dates, bookings, prices, and transport.
-- Portable: local Docker development, readable exports, and minimal dependence on a single cloud vendor.
-- Extensible: preserve clean boundaries for future mobile packaging, open source, and paid services.
+## 產品原則
+- 家庭優先：最佳化低摩擦的協作體驗並照顧年長家庭成員，而非追求功能廣度。
+- 預設私有：行程僅對受邀成員可見。
+- 人工確認：AI 負責建議與整理；日期、預訂、價格與交通由人確認。
+- 可攜性：本機 Docker 開發、易讀的匯出格式，並極小化對單一雲端供應商的依賴。
+- 可擴展性：為未來的行動裝置包裝、開源與付費服務保留清晰的邊界。
 
-## Current Scope
-- Trip overview and shared consensus.
-- Trip creation and invitation-code joining.
-- Personal profile questionnaire: walking target, food preferences, lodging style, transport style, budget level, and accessibility needs. These are reusable defaults across trips.
-- Trip-specific questionnaire: date range, per-person full-trip budget range, daily walking target, trip goals, explicit exceptions, flexibility, and stated willingness to compromise. These override personal defaults for that trip only.
-- Questionnaire constraints use three states: neutral, avoid, and unacceptable. Custom items can be added repeatedly within every category.
-- Idea collection with notes and external links.
-- Daily itinerary entries.
-- Document upload/reference storage.
-- Simple budget tracking.
-- AI planning through Mock, local Ollama, or server-side Claude.
-- PWA installation, responsive mobile UI, Traditional Chinese/English UI skeleton, and system/light/dark theme support.
-- JSON/Markdown export and trip deletion API surfaces.
+## 目前範圍
+- 行程總覽與共享共識。
+- 建立行程與邀請碼加入。
+- 個人檔案問卷：步行目標、飲食偏好、住宿風格、交通風格、預算等級與無障礙需求。這些是可跨行程重複使用的預設值。
+- 行程專屬問卷：日期範圍、每人全程預算區間、每日步行目標、旅行目標、明確的特殊例外、彈性程度，以及自願讓步的意願。這些僅在該趟行程中覆蓋個人預設值。
+- 問卷約束使用三種狀態：可接受（neutral）、避免（avoid）、不可接受（unacceptable）。每個類別都可重複新增自訂項目。
+- 點子收集，含筆記與外部連結。
+- 每日行程條目。
+- 檔案上傳／參考資料存放。
+- 簡易預算追蹤。
+- 透過 Mock、本機 Ollama 或伺服器端 Claude 進行 AI 規劃。
+- PWA 安裝、響應式行動版 UI、繁體中文／英文 UI 骨架，以及跟隨系統／淺色／深色主題支援。
+- JSON/Markdown 匯出與刪除行程的 API。
 
-## Decisions
-- Build as a PWA first.
-- Keep secrets on the server; never expose Claude or other provider keys to browser code.
-- Use Docker Compose as the default local run path.
-- Use SQLite and local uploads in `./data` for the family MVP.
-- Keep database and storage access behind replaceable boundaries so PostgreSQL and S3-compatible storage can be added later.
-- Use a provider interface: Mock for development, Ollama for the RTX 4060 Ti 16GB local-model experiment, and Claude as a hosted fallback.
-- Treat personal profile preferences as defaults and trip-specific expectations as higher-priority overrides.
-- When member expectations conflict, AI must show the conflict as a discussion item, propose multiple compromise options, and never invent who is willing to compromise.
-- Hard constraints include allergies, complete food prohibitions, impossible dates, and items marked unacceptable. Soft constraints are marked avoid; unselected items are not hard restrictions but should not be repeated unnecessarily.
-- Use MIT licensing for the public codebase when the repository is opened.
-- Use Capacitor as the likely future path to Android/iOS store packaging.
+## 決策
+- 先以 PWA 形式建置。
+- 密鑰保存在伺服器端；絕不在瀏覽器程式碼中暴露 Claude 或其他供應商金鑰。
+- 以 Docker Compose 作為預設的本機執行方式。
+- 家庭 MVP 使用 SQLite 與 `./data` 的本機上傳儲存。
+- 資料庫與儲存存取保留在可替換的邊界之後，以便日後加入 PostgreSQL 與 S3 相容儲存。
+- 使用供應商介面：開發用 Mock、RTX 4060 Ti 16GB 本機模型實驗用 Ollama、Claude 作為託管備援。
+- 將個人檔案偏好視為預設值，行程專屬期望視為優先權更高的覆蓋值。
+- 當成員期望衝突時，AI 必須把衝突呈現為討論事項、提出多個折衷選項，且絕不擅自假設誰願意讓步。
+- 硬約束包含過敏、完全禁止的食物、不可能的日期，以及標記為「不可接受」的項目。軟約束標記為「避免」；未選取的項目不是硬性限制，但不應不必要地重複出現。
+- 倉庫公開時，開放原始碼程式碼採用 MIT 授權。
+- 使用 Capacitor 作為未來 Android/iOS 商店上架的可能路徑。
 
-## Deferred roadmap
+## 延後的路線圖
 
-### Short term: family validation
+### 短期：家庭驗證
 
-- Use the PWA for the Hiroshima family trip and observe which flows are actually used.
-- Improve the most important family workflows: joining, entering preferences, collecting ideas, confirming days, and viewing documents on a phone.
-- Add real email magic-link authentication only when invite codes become insufficient.
-- Add voting, comments, richer document AI summaries, and calendar export based on real family feedback.
-- Add a complete backup archive including uploaded attachments.
+- 用 PWA 實際執行廣島家庭旅行，觀察哪些流程真正被使用。
+- 改善最重要的家庭工作流程：加入行程、填寫偏好、收集點子、確認每日安排，以及在手機上檢視文件。
+- 只有當邀請碼不夠用時，才加入真正的 email magic-link 驗證。
+- 根據真實的家庭回饋，再加入投票、評論、更豐富的檔案 AI 摘要與行事曆匯出。
+- 加入包含上傳附件的完整備份封存。
 
-### Mid term: reliable shared service and open source
+### 中期：可靠的共享服務與開源
 
-- Deploy the same Docker image to a small cloud VM so family members can use a stable shared URL while the developer computer is offline.
-- Add HTTPS, scheduled backups, restore documentation, health checks, and basic error logging.
-- Move from SQLite/local uploads to PostgreSQL and S3-compatible storage only when concurrent use or deployment needs justify it.
-- Add conflict-safe offline viewing and later offline editing/sync after a merge strategy is designed.
-- Publish the code under MIT License with setup documentation, sanitized demo data, and no private deployment settings.
-- Add optional embedded maps, live transport data, photos, diaries, expense splitting, and exchange-rate support as separate modules.
+- 將同一個 Docker image 部署到小型雲端 VM，讓家庭成員在開發者電腦離線時也能使用穩定的共享網址。
+- 加入 HTTPS、排程備份、還原文件、健康檢查與基本錯誤記錄。
+- 只有在並發使用或部署需求證明必要時，才從 SQLite／本機上傳換到 PostgreSQL 與 S3 相容儲存。
+- 先設計合併策略，再加入防衝突的離線檢視，之後才是離線編輯／同步。
+- 以 MIT 授權發布程式碼，附設定文件與去敏感化的示範資料，不含私人部署設定。
+- 將可選的嵌入式地圖、即時交通資料、照片、日記、費用分攤與匯率支援，作為獨立模組加入。
 
-### Long term: mobile product and sustainable service
+### 長期：行動產品與可持續服務
 
-- Package the PWA with Capacitor for Android/iOS and complete store privacy, account deletion, permissions, and review requirements.
-- Support account management, multiple trips, stronger roles/permissions, and a smoother onboarding flow for people outside the original family.
-- Add AI usage accounting, provider quotas, model selection, and privacy controls.
-- Keep the core planning workflow free while evaluating paid AI usage, storage, advanced exports, family plans, or subscriptions.
-- Consider public trip templates or community content only after private trip collaboration is reliable and moderation/privacy rules exist.
-- Treat automatic booking/payment as a separate high-risk integration, never as an implicit extension of AI suggestions.
+- 用 Capacitor 將 PWA 包裝成 Android/iOS 應用，並完成商店的隱私、帳號刪除、權限與審核要求。
+- 支援帳號管理、多趟行程、更完善的角色／權限，以及對原始家庭以外成員更流暢的入門流程。
+- 加入 AI 用量統計、供應商配額、模型選擇與隱私控制。
+- 在評估付費 AI 用量、儲存、進階匯出、家庭方案或訂閱的同時，維持核心規劃流程免費。
+- 只有在私人行程協作可靠、且已有審核／隱私規則之後，才考慮公開行程範本或社群內容。
+- 將自動預訂／付款視為獨立的高風險整合，絕不作為 AI 建議的隱含延伸。
 
-## Long-term compatibility requirements
+## 長期相容性要求
 
-- Keep user-visible strings in locale resources rather than embedding them throughout components.
-- Keep dates, timezones, currencies, IDs, and ownership explicit in the data model.
-- Keep AI, database, file storage, authentication, and billing behind replaceable service boundaries.
-- Keep exports readable and versioned so a trip can be migrated to another deployment.
-- Keep browser core flows compatible with future Capacitor packaging.
-- Keep private family data, secrets, and provider-specific deployment files outside the public repository.
+- 使用者可見的字串保留在語系資源檔中，不要散落在各元件裡。
+- 資料模型中保持日期、時區、貨幣、ID 與歸屬權明確。
+- AI、資料庫、檔案儲存、驗證與計費都放在可替換的服務邊界之後。
+- 匯出格式保持易讀且帶版本，使行程可以遷移到其他部署環境。
+- 瀏覽器核心流程保持與未來 Capacitor 包裝相容。
+- 私人家庭資料、密鑰與供應商專屬部署檔案一律留在公開倉庫之外。
 
-## Non-goals for the MVP
-- Automatic booking or payment.
-- Treating AI-generated flight, hotel, price, or transport information as authoritative.
-- Full offline editing before merge/conflict behavior is designed.
-- Shipping family test data, API keys, or private deployment settings in the open-source repository.
+## MVP 的非目標
+- 自動預訂或付款。
+- 將 AI 生成的航班、飯店、價格或交通資訊視為權威資料。
+- 在合併／衝突處理設計完成前提供完整離線編輯。
+- 在開源倉庫中附上家庭測試資料、API 金鑰或私人部署設定。
