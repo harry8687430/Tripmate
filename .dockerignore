@@ -1,0 +1,12 @@
+.git
+.env
+.codex
+.agents
+data
+node_modules
+web/node_modules
+web/dist
+__pycache__
+*.pyc
+*.pyo
+*.tsbuildinfo
