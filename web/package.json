@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "scripts": {"dev": "vite", "build": "tsc -b && vite build", "preview": "vite preview"},
+  "scripts": {"dev": "vite", "build": "tsc -b && vite build", "preview": "vite preview", "deploy": "npm run build && npx gh-pages -d dist"},
   "dependencies": {"react": "latest", "react-dom": "latest", "lucide-react": "latest"},
-  "devDependencies": {"@vitejs/plugin-react": "latest", "@types/react": "latest", "@types/react-dom": "latest", "vite": "latest", "vite-plugin-pwa": "latest", "typescript": "latest"}
+  "devDependencies": {"@vitejs/plugin-react": "latest", "@types/react": "latest", "@types/react-dom": "latest", "vite": "latest", "vite-plugin-pwa": "latest", "typescript": "latest", "gh-pages": "latest"}
 }

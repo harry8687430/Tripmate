@@ -12,13 +12,13 @@ const SCORE:Record<Level,number>={must:3,want:2,ok:1,no:-2};
 const CATEGORIES=['restaurant','attraction','activity','other'];
 
 const text:any={
- zh:{eyebrow:'PLANNING',title:'一起規劃',desc:'AI 先找候選，大家評分，再依地理位置排住宿和行程。',demo:'示範資料：尚未接上 AI 與資料庫，操作不會儲存。',
+ zh:{eyebrow:'一起規劃',title:'一起規劃',desc:'AI 先找候選，大家評分，再依地理位置排住宿和行程。',demo:'示範資料：尚未接上 AI 與資料庫，操作不會儲存。',
   steps:{candidates:'候選',voting:'評分',lodging:'住宿',draft:'草案／修正'},
   cats:{restaurant:'餐廳',attraction:'景點',activity:'活動',other:'其他'},
   levels:{must:'必去',want:'想去',ok:'都可',no:'不想去'},
   search:'AI 搜尋候選',searching:'搜尋中…',source:'來源',verified:'已查證',unverified:'待查證',fits:'適合',conflicts:'注意',remove:'移除',restore:'還原',removed:'已移除',
   addTitle:'自己新增一筆',name:'名稱',area:'區域',url:'參考連結',optional:'選填',add:'新增',byMember:'成員新增',
-  lockList:'鎖定清單，進入評分',toLodging:'進入住宿建議',ownerOnly:'只有行程建立者可以進入下一步',
+  lockList:'鎖定清單，進入評分',toLodging:'進入住宿建議',ownerOnly:'只有旅程發起人可以進入下一步',
   progress:'我的進度',score:'合計',split:'分歧：有人必去、有人不想去',notRated:'尚未評分',sortScore:'依總分',sortMine:'我還沒評的優先',
   later:'這一步會在下一段開發。',lodgingHint:'AI 會依大家評分高的地點，建議住宿區域、各住幾晚與交通理由；訂好後在這裡填入地點與日期。',draftHint:'AI 依住宿與地理位置排出逐日草案（三餐、景點、交通方式與時間、注意事項），大家逐日留言後反覆修正，最後由建立者定稿。',
   mockSearch:'示範：接上 AI 後會在這裡搜尋',empty:'這個分類還沒有候選'},

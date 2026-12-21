@@ -1,8 +1,8 @@
 # Family Trip Planner 架構盤點
 
-> 本文件只整理目前倉庫中的 `AGENTS.md`、`PROJECT_BRIEF.md`、`README.md` 與 `CLAUDE.md` 可證實的資訊。
+> 本文件整合目前倉庫中的 `SPEC.md`、`AGENTS.md`、`PROJECT_BRIEF.md`、`README.md` 與 `CLAUDE.md` 資訊。
 >
-> **這是文件層級盤點，不代表程式碼、資料庫、設定或執行環境已經讀取或驗證。** 未能由文件確認的細節會標示為「待確認」。
+> **這是架構規格與文件層級盤點，請清楚區分「文件定案（目標規格）」與「程式碼待實作／待驗證」。** 尚未讀取程式碼確認或尚未實作的細節會明確標示。
 
 ## 專案定位
 
@@ -18,6 +18,7 @@ Family Trip Planner 是以廣島家庭旅遊為第一個實際使用情境的旅
 
 相關文件：
 
+- [系統規格書 v1.0（單一真相來源）](SPEC.md)
 - [專案規則與工作限制](AGENTS.md)
 - [產品簡報與決策](PROJECT_BRIEF.md)
 - [本機執行與設定](README.md)
@@ -50,13 +51,12 @@ Family Trip Planner 是以廣島家庭旅遊為第一個實際使用情境的旅
 
 ### 資料儲存
 
-- MVP 使用 SQLite 儲存資料。
-- 上傳文件與檔案儲存在 Docker volume 掉掛的 `./data`。
-- `./data` 為執行與上傳資料目標，不應提交家人資料或產生內容。
-- 資料存取應保留可替換邊界，以便未來視需要轉移至 PostgreSQL 或 S3-compatible storage。
-- 檔案儲存也應透過可替換介面處理，以便未來改用 Cloudflare R2 或其他 S3-compatible 服務。
-
-**待確認：** 實際資料表、欄位、遷移機制、上傳大小限制、備份實作與檔案命名規則需讀取程式碼／資料相關文件後確認；本盤點不讀取資料庫或 `data/`。
+- **資料庫（文件定案）**：使用 SQLite；本機寫入掛載於 `./data`，私人雲端透過 **Litestream** 持續複寫至 **Cloudflare R2 Private Bucket**（專屬前綴如 `litestream/`）。
+- **檔案儲存（文件定案）**：透過 `StorageBackend` 抽象介面隔離實作：
+  - 本機開發：`LocalStorage`（寫入 `./data`）。
+  - 私人雲端：`R2Storage`（S3-compatible API 寫入 Cloudflare R2 `uploads/` 前綴）。
+- **私密存取與清理（文件定案）**：R2 Bucket 禁止 Public Access，下載與預覽須經後端權限驗證後發放短時效 Presigned URL（例如 5 分鐘）或由後端串流代理；上傳限制白名單副檔名（`.pdf`, `.jpg`, `.jpeg`, `.png`, `.webp`）與單檔大小上限，並使用隨機 `storage_key`，刪除旅程時須連動刪除 R2 對應檔案。
+- **程式碼待實作**：`StorageBackend`、`R2Storage`、Litestream 啟動／還原腳本、`documents.visibility`（`private` / `trip_shared`）權限過濾與 Presigned URL 發放尚待於程式碼中實作與驗證。
 
 ## 部署與執行邊界
 
@@ -83,14 +83,14 @@ CLAUDE handoff 額外列出開發輔助指令：
 
 **待確認：** 這些指令是否仍與本機環境完全一致，以及是否存在額外開發腳本，需讀取腳本後確認；本文件只依據 handoff 描述。
 
-### 部署方向
+### 部署方向（私人雲端定案 vs. 待實作）
 
-- 同一 Docker image 需考慮未來部署到小型 cloud VM。
-- 短期目標需 HTTPS、排程備份、restore 文件、健康檢查與基本錯誤紀錄。
-- 中期才考慮從 SQLite／本機上傳搬移至 PostgreSQL／S3-compatible storage，且應由並行或部署需求觸發。
-- 未來可能使用 Capacitor 包裝 PWA；核心 API 與資料模型應保持可由瀏覽器及未來行動封裝重用。
-
-**待確認：** 目前是否已有雲端部署、HTTPS、監控、備份排程或容器健康設定，文件無法證實。
+- **文件定案（`SPEC.md`）**：
+  - 私人雲端部署於 **Google Cloud Run**，設定 `max-instances=1`（確保 SQLite 單一寫入安全）與 `min-instances=0`（最大化免費額度）。
+  - 容器啟動時整合 **Litestream** 從 Cloudflare R2 還原並持續複寫 SQLite WAL。
+  - 現階段先專注讓私人部署穩定上線，去敏感化的開源部署範例延後整理。
+  - 未來仍保留 Capacitor 包裝 PWA 的相容性，核心 API 與資料模型維持可重用。
+- **程式碼待實作**：Cloud Run 部署設定、整合 Litestream 的容器啟動腳本、健康檢查與雲端 Secret Manager 注入流程尚未實作與驗證。
 
 ## PWA 與瀏覽器體驗
 
@@ -106,16 +106,18 @@ CLAUDE handoff 額外列出開發輔助指令：
 
 文件描述的 provider 抽象包括：
 
-| Provider | 用途／文件描述 |
-| --- | --- |
-| Mock | 開發與本機 demo，應回傳可用示範行程 |
-| Ollama | 本機模型，文件提及 RTX 4060 Ti 16GB 本機模型實驗 |
-| Claude | 伺服器端 hosted fallback；需使用 `ANTHROPIC_API_KEY` |
+| Provider | 用途／文件描述 | 狀態 |
+| --- | --- | --- |
+| Mock | 開發與本機 demo，應回傳可用示範行程 | 既有規格 |
+| Ollama | 本機模型，文件提及 RTX 4060 Ti 16GB 本機模型實驗 | 既有規格 |
+| Gemini | **Google AI Studio Paid Tier**（如 `gemini-3.5-flash-lite` / `gemini-3.8-flash`），私人雲端預設選項；需 `GEMINI_API_KEY` | **文件定案，程式碼待實作** |
+| Claude | 伺服器端 hosted fallback；需使用 `ANTHROPIC_API_KEY` | 既有規格 |
 
 設定面向：
 
 - `AI_PROVIDER=mock`：完全本機示範規劃。
 - `AI_PROVIDER=ollama`：呼叫本機 Ollama endpoint。
+- `AI_PROVIDER=gemini`：伺服器端呼叫 Google AI Studio（Gemini API），為雲端部署預設。
 - `AI_PROVIDER=claude`：伺服器端呼叫 Claude。
 
 CLAUDE handoff 額外描述 Windows 上 Ollama 透過 `host.docker.internal` 供容器使用，並提及一組實驗模型參數與 compact text brief；這些屬於開發環境與模型執行細節，仍需由實際設定／程式確認。
@@ -165,17 +167,20 @@ AI 邊界規則：
 
 **待確認：** 邀請碼驗證、成員權限、資料所有權、旅程關聯機制、匯出內容及刪除順序等細節尚待驗證。
 
-## 隱私、安全與開源邊界
+## 隱私、安全與認證邊界
 
 - 產品預設私密，不應引入公開旅程探索或公開家庭使用者內容。
-- 邀請碼是 MVP 的低摩擦認證／加入方式；真正 email magic link 需要 email delivery provider，因此延後。
-- 所有 provider key 僅保留伺服器端。
-- 公開開源時不得包含家人資料、`.env`、API key、生成的 `data/` 或私人部署設定。
-- MIT license 是預計開放授權，不應在公開前納入私人資料或 sanitized demo 資料外的內容。
+- **雙層認證與授權（文件定案，程式碼待實作）**：
+  - **Authentication**：雲端採用 **Google OAuth 2.0 / OIDC** 一鍵登入，以 `HttpOnly` / `Secure` / `SameSite=Lax` Cookie 維護 Session；本機開發保留 `DEV_MOCK_AUTH`。
+  - **Authorization**：保留**旅程邀請碼**作為授權門檻（綁定 `trip_members`），所有 API 須驗證使用者是否為目標 `trip_id` 成員，區分 `owner` 與 `member` 角色。
+- **敏感文件權限雙軌制（文件定案，程式碼待實作）**：
+  - `documents.visibility` 支援 `private`（僅 `uploader_id` 與 `owner` 可見）與 `trip_shared`（同旅程成員可見）。
+  - 後端上傳預設寫入 `private`，上傳完成後由前端跳出確認視窗（預設選中「接受（共享給家人）」），呼叫 `PATCH /api/trips/{trip_id}/documents/{doc_id}` 更新或於列表中切換。
+- 所有密鑰（`GEMINI_API_KEY`、`ANTHROPIC_API_KEY`、`GOOGLE_CLIENT_SECRET`、R2 金鑰）僅保留伺服器端，透過環境變數／Secret Manager 注入。
+- 公開開源時不得包含家人資料、`.env`、API key、生成的 `data/` 或私人部署設定（開源整理於私人部署穩定後再進行）。
 - 儲存、認證、AI provider、檔案、資料庫與未來計費都應保留可替換邊界。
-- 長期的儲存提交、社群內容、自動訂購付款、審核與計費都需要另外的隱私、安全、法律與營運評估。
 
-**待確認：** 實際角色權限、帳號管理、資料刪除、上傳安全控制、備份加密、日誌與 secret 管理尚未由文件確認為已實作。
+**待確認／待實作：** Google OAuth 流程、Session Cookie、`trip_members` 角色權限、文件雙軌驗證與 R2 Presigned URL 皆屬 `SPEC.md` 定案規格，尚待實作與測試驗證。
 
 ## 維護準則
 

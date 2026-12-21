@@ -1,6 +1,6 @@
 # 家庭旅行規劃器 專案簡述（Project Brief）
 
-本檔案是產品決策的簡要權威來源。保持更新可以減少重複說明與 token 消耗。
+本檔案是產品決策的簡要權威來源，詳細系統技術規格請見 [系統規格書 SPEC.md](SPEC.md)。保持更新可以減少重複說明與 token 消耗。
 
 ## 目標
 幫助一個家庭把零散的旅行想法，轉化成共享且實用的行程，包含預算、文件與 AI 輔助規劃。第一個實際使用情境是 2027 年 3 月底／4 月初的廣島家庭旅行。
@@ -20,19 +20,22 @@
 - 問卷約束使用三種狀態：可接受（neutral）、避免（avoid）、不可接受（unacceptable）。每個類別都可重複新增自訂項目。
 - 點子收集，含筆記與外部連結。
 - 每日行程條目。
-- 檔案上傳／參考資料存放。
+- 檔案上傳／參考資料存放（支援 `private` 與 `trip_shared` 雙軌可見度權限）。
 - 簡易預算追蹤。
-- 透過 Mock、本機 Ollama 或伺服器端 Claude 進行 AI 規劃。
+- 透過 Mock、本機 Ollama、Google AI Studio (Gemini) 或伺服器端 Claude 進行 AI 規劃。
 - PWA 安裝、響應式行動版 UI、繁體中文／英文 UI 骨架，以及跟隨系統／淺色／深色主題支援。
 - JSON/Markdown 匯出與刪除行程的 API。
 
 ## 決策
 - 先以 PWA 形式建置。
-- 密鑰保存在伺服器端；絕不在瀏覽器程式碼中暴露 Claude 或其他供應商金鑰。
-- 以 Docker Compose 作為預設的本機執行方式。
-- 家庭 MVP 使用 SQLite 與 `./data` 的本機上傳儲存。
-- 資料庫與儲存存取保留在可替換的邊界之後，以便日後加入 PostgreSQL 與 S3 相容儲存。
-- 使用供應商介面：開發用 Mock、RTX 4060 Ti 16GB 本機模型實驗用 Ollama、Claude 作為託管備援。
+- **現階段優先序**：先專注完成私人雲端部署上線讓家人使用；去敏感化的開源範例與公開整理延後。
+- 密鑰保存在伺服器端（透過環境變數或 Secret Manager 注入）；絕不在瀏覽器程式碼或 Git 中暴露任何 API 金鑰與憑證。
+- 本機開發以 Docker Compose 作為預設執行方式；私人雲端部署採用 **Google Cloud Run**（`max-instances=1`、`min-instances=0`）確保 SQLite 單一寫入安全並最大化免費額度。
+- 資料庫使用 SQLite，私人雲端搭配 **Litestream** 持續複寫至 **Cloudflare R2** Private Bucket（專屬前綴如 `litestream/`）。
+- 檔案儲存透過 `StorageBackend` 抽象介面處理（本機使用 `LocalStorage` `./data`；雲端使用 `R2Storage` S3-compatible API，`uploads/` 前綴）。R2 Bucket 禁止 Public Access，下載與預覽須經後端權限驗證後發放短時效 Presigned URL 或串流代理。
+- **雙層認證與授權**：雲端採用 **Google OAuth 2.0 / OIDC** 一鍵登入（`HttpOnly` / `Secure` / `SameSite=Lax` Cookie Session，本機保留 `DEV_MOCK_AUTH`）搭配**旅程邀請碼**綁定 `trip_members`，區分 `owner` 與 `member` 角色。
+- **敏感文件權限雙軌制**：文件後端預設寫入為 `private`（僅上傳者與 `owner` 可見）；上傳完成當下前端彈窗詢問是否共享給同旅程家人（UI 預設選中「接受」，可改選「不接受」），並可隨時於列表切換 `private` / `trip_shared`。
+- AI 使用供應商抽象介面：開發用 Mock、本機模型實驗用 Ollama、**私人雲端預設使用 Google AI Studio Paid Tier（`gemini`）**，並保留 Claude 作為託管備援。
 - 將個人檔案偏好視為預設值，行程專屬期望視為優先權更高的覆蓋值。
 - 當成員期望衝突時，AI 必須把衝突呈現為討論事項、提出多個折衷選項，且絕不擅自假設誰願意讓步。
 - 硬約束包含過敏、完全禁止的食物、不可能的日期，以及標記為「不可接受」的項目。軟約束標記為「避免」；未選取的項目不是硬性限制，但不應不必要地重複出現。
@@ -51,11 +54,11 @@
 
 ### 中期：可靠的共享服務與開源
 
-- 將同一個 Docker image 部署到小型雲端 VM，讓家庭成員在開發者電腦離線時也能使用穩定的共享網址。
-- 加入 HTTPS、排程備份、還原文件、健康檢查與基本錯誤記錄。
-- 只有在並發使用或部署需求證明必要時，才從 SQLite／本機上傳換到 PostgreSQL 與 S3 相容儲存。
+- 先完成私人雲端環境（Cloud Run + Litestream + Cloudflare R2 + Google OAuth）的穩定運作與家庭實際驗證，再進行開源整理。
+- 完善 HTTPS、還原演練文件、健康檢查與基本錯誤記錄。
+- 只有在並發使用或部署需求證明必要時，才從 SQLite／Litestream 換到 PostgreSQL。
 - 先設計合併策略，再加入防衝突的離線檢視，之後才是離線編輯／同步。
-- 以 MIT 授權發布程式碼，附設定文件與去敏感化的示範資料，不含私人部署設定。
+- 私人部署穩定後，再以 MIT 授權發布程式碼，附設定文件與去敏感化的示範資料，不含私人部署設定。
 - 將可選的嵌入式地圖、即時交通資料、照片、日記、費用分攤與匯率支援，作為獨立模組加入。
 
 ### 長期：行動產品與可持續服務

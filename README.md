@@ -1,6 +1,6 @@
-# Family Trip Planner
+# 旅伴 Tripmate（原 Family Trip Planner）
 
-家庭旅遊規劃 PWA。第一版提供旅程共識整理、個人通例偏好、本次旅程例外期望、想法、每日行程、文件、簡易預算與 AI 規劃。
+家庭旅遊規劃 PWA（對外顯示名稱：**旅伴 Tripmate**，原 Family Trip Planner）。提供模擬 Google 登入（`DEV_MOCK_AUTH`）、旅程共識整理、個人通例偏好、本次旅程例外期望、一起規劃 4 步驟 UI 示範（純前端示範，尚未接後端）、靈感收集、每日行程、文件整理、簡易預算與 AI 規劃。
 
 個人偏好透過結構化問卷設定，會沿用到未來旅程；每次旅程也有自己的日期、預算區間、步行量、目的與特殊期望問卷。本次旅程的期望與例外優先於通例。若家人之間發生衝突，AI 應列出待討論事項與替代方案，不自行決定誰妥協。
 
@@ -32,9 +32,10 @@ Copy `.env.example` to `.env` when using AI:
 
 - `AI_PROVIDER=mock` keeps the app fully local and returns a useful demo plan.
 - `AI_PROVIDER=ollama` uses a local Ollama endpoint.
+- `AI_PROVIDER=gemini` uses Google AI Studio Paid Tier (`GEMINI_API_KEY` on the server only; default option for private cloud deployment).
 - `AI_PROVIDER=claude` uses `ANTHROPIC_API_KEY` on the server only.
 
-No API key is ever sent to the browser.
+No API key is ever sent to the browser. For private cloud deployment (Google Cloud Run with `max-instances=1`, SQLite + Litestream to Cloudflare R2, and Google OAuth), see [SPEC.md](SPEC.md).
 
 ## Data
 
@@ -43,6 +44,7 @@ Use the in-app export action for a portable JSON/Markdown backup.
 
 ## Project guidance
 
+- `SPEC.md` is the system specification v1.0 (single source of truth for the private cloud deployment architecture).
 - `AGENTS.md` contains repository rules and product horizons.
 - `PROJECT_BRIEF.md` is the compact product source of truth.
 - `CLAUDE.md` is a short handoff for Claude/Claude Code and describes the

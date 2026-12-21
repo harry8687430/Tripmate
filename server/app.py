@@ -4,11 +4,11 @@ import secrets
 import sqlite3
 import urllib.request
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse, Response as FastAPIResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -17,6 +17,12 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 UPLOADS = DATA_DIR / "uploads"
 UPLOADS.mkdir(parents=True, exist_ok=True)
 DB = DATA_DIR / "travel.db"
+
+DEV_MOCK_AUTH = os.getenv("DEV_MOCK_AUTH", "true").lower() in ("1", "true", "yes")
+SESSION_COOKIE_NAME = "tripmate_session"
+SESSION_TTL_DAYS = 30
+ALLOWED_DOC_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png", ".webp"}
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "15")) * 1024 * 1024
 
 app = FastAPI(title="Family Trip Planner API")
 
@@ -31,9 +37,24 @@ def db():
     return connection
 
 
+def _ensure_columns(con, table: str, columns: dict[str, str]):
+    existing = {row["name"] for row in con.execute(f"PRAGMA table_info({table})")}
+    for col, definition in columns.items():
+        if col not in existing:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
+
+
 def init_db():
     with db() as con:
         con.executescript("""
+        CREATE TABLE IF NOT EXISTS users (
+          id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+          avatar_url TEXT DEFAULT '', google_sub TEXT UNIQUE, created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS sessions (
+          token TEXT PRIMARY KEY, user_id TEXT NOT NULL,
+          created_at TEXT NOT NULL, expires_at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS trips (
           id TEXT PRIMARY KEY, name TEXT NOT NULL, destination TEXT NOT NULL,
           start_date TEXT, end_date TEXT, timezone TEXT DEFAULT 'Asia/Taipei',
@@ -90,6 +111,14 @@ def init_db():
           status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL
         );
         """)
+        _ensure_columns(con, "members", {"user_id": "TEXT"})
+        _ensure_columns(con, "documents", {
+            "uploader_id": "TEXT",
+            "visibility": "TEXT NOT NULL DEFAULT 'private'",
+            "storage_key": "TEXT",
+            "mime_type": "TEXT",
+            "size_bytes": "INTEGER DEFAULT 0",
+        })
 
 
 init_db()
@@ -192,6 +221,166 @@ class BudgetIn(BaseModel):
     currency: str = "TWD"
 
 
+class MockLoginIn(BaseModel):
+    name: str = ""
+    email: str = ""
+    preset: str = "owner"
+
+
+class DocumentVisibilityIn(BaseModel):
+    visibility: str
+
+
+class StorageBackend:
+    """Abstract file storage boundary for local disk and private R2 object storage."""
+
+    def save(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> str:
+        raise NotImplementedError
+
+    def read(self, key: str) -> bytes:
+        raise NotImplementedError
+
+    def delete(self, key: str) -> None:
+        raise NotImplementedError
+
+
+class LocalStorage(StorageBackend):
+    def __init__(self, root: Path):
+        self.root = root
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def _path(self, key: str) -> Path:
+        safe_key = Path(key).name
+        return self.root / safe_key
+
+    def save(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> str:
+        target = self._path(key)
+        target.write_bytes(data)
+        return str(target)
+
+    def read(self, key: str) -> bytes:
+        target = self._path(key)
+        if not target.is_file():
+            raise HTTPException(404, "File not found in storage")
+        return target.read_bytes()
+
+    def delete(self, key: str) -> None:
+        target = self._path(key)
+        if target.is_file():
+            target.unlink()
+
+
+class R2Storage(StorageBackend):
+    """Cloudflare R2 S3-compatible private bucket storage."""
+
+    def __init__(self):
+        try:
+            import boto3  # type: ignore
+        except ImportError as exc:
+            raise RuntimeError("boto3 is required when STORAGE_BACKEND=r2") from exc
+        self.bucket = os.environ["R2_BUCKET"]
+        self.prefix = os.getenv("R2_UPLOADS_PREFIX", "uploads/").strip("/") + "/"
+        self.client = boto3.client(
+            "s3",
+            endpoint_url=os.environ["R2_ENDPOINT"],
+            aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+            aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
+            region_name="auto",
+        )
+
+    def _key(self, key: str) -> str:
+        return f"{self.prefix}{Path(key).name}"
+
+    def save(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> str:
+        full_key = self._key(key)
+        self.client.put_object(Bucket=self.bucket, Key=full_key, Body=data, ContentType=content_type)
+        return full_key
+
+    def read(self, key: str) -> bytes:
+        resp = self.client.get_object(Bucket=self.bucket, Key=self._key(key))
+        return resp["Body"].read()
+
+    def delete(self, key: str) -> None:
+        self.client.delete_object(Bucket=self.bucket, Key=self._key(key))
+
+
+def build_storage() -> StorageBackend:
+    backend = os.getenv("STORAGE_BACKEND", "local").lower()
+    if backend == "r2":
+        return R2Storage()
+    return LocalStorage(UPLOADS)
+
+
+storage: StorageBackend = build_storage()
+
+MOCK_PERSONAS = {
+    "owner": {"name": "爸爸（模擬）", "email": "dad@family.local", "google_sub": "mock-google-owner"},
+    "member": {"name": "媽媽（模擬）", "email": "mom@family.local", "google_sub": "mock-google-member"},
+    "guest": {"name": "小華（模擬）", "email": "guest@family.local", "google_sub": "mock-google-guest"},
+}
+
+
+def get_current_user(request: Request) -> dict | None:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token:
+        return None
+    with db() as con:
+        row = con.execute(
+            """SELECT u.id, u.email, u.name, u.avatar_url, u.google_sub, s.expires_at
+               FROM sessions s JOIN users u ON u.id = s.user_id
+               WHERE s.token = ?""",
+            (token,),
+        ).fetchone()
+        if not row:
+            return None
+        if row["expires_at"] < now():
+            con.execute("DELETE FROM sessions WHERE token=?", (token,))
+            return None
+    return {k: row[k] for k in ("id", "email", "name", "avatar_url", "google_sub")}
+
+
+def require_user(request: Request) -> dict:
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(401, "Authentication required")
+    return user
+
+
+def require_trip_member(trip_id: str, user: dict) -> dict:
+    trip_or_404(trip_id)
+    with db() as con:
+        row = con.execute(
+            "SELECT * FROM members WHERE trip_id=? AND user_id=?",
+            (trip_id, user["id"]),
+        ).fetchone()
+    if not row:
+        raise HTTPException(403, "Not a member of this trip")
+    return dict(row)
+
+
+def require_member_access(member_id: str, user: dict) -> dict:
+    with db() as con:
+        member = con.execute("SELECT * FROM members WHERE id=?", (member_id,)).fetchone()
+        if not member:
+            raise HTTPException(404, "Member not found")
+        if member["user_id"] == user["id"]:
+            return dict(member)
+        owner = con.execute(
+            "SELECT id FROM members WHERE trip_id=? AND user_id=? AND role='owner'",
+            (member["trip_id"], user["id"]),
+        ).fetchone()
+        if owner:
+            return dict(member)
+    raise HTTPException(403, "Not allowed to access this member profile")
+
+
+def can_view_document(doc: dict, viewer: dict | None) -> bool:
+    if not viewer:
+        return True
+    vis = doc.get("visibility") or "private"
+    return vis == "trip_shared" or doc.get("uploader_id") == viewer["id"] or viewer.get("role") == "owner"
+
+
 def trip_or_404(trip_id):
     with db() as con:
         row = con.execute("SELECT * FROM trips WHERE id=?", (trip_id,)).fetchone()
@@ -200,7 +389,7 @@ def trip_or_404(trip_id):
     return dict(row)
 
 
-def trip_payload(trip_id):
+def trip_payload(trip_id, viewer: dict | None = None):
     trip = trip_or_404(trip_id)
     with db() as con:
         members = [dict(r) for r in con.execute("SELECT * FROM members WHERE trip_id=? ORDER BY created_at", (trip_id,))]
@@ -208,7 +397,8 @@ def trip_payload(trip_id):
         profiles = [dict(r) for r in con.execute("SELECT * FROM profiles WHERE member_id IN (SELECT id FROM members WHERE trip_id=?)", (trip_id,))]
         ideas = [dict(r) for r in con.execute("SELECT * FROM ideas WHERE trip_id=? ORDER BY created_at DESC", (trip_id,))]
         days = [dict(r) for r in con.execute("SELECT * FROM days WHERE trip_id=? ORDER BY day_date", (trip_id,))]
-        documents = [dict(r) for r in con.execute("SELECT id, trip_id, filename, summary, created_at FROM documents WHERE trip_id=? ORDER BY created_at DESC", (trip_id,))]
+        raw_docs = [dict(r) for r in con.execute("SELECT id, trip_id, filename, summary, uploader_id, visibility, mime_type, size_bytes, created_at FROM documents WHERE trip_id=? ORDER BY created_at DESC", (trip_id,))]
+        documents = [d for d in raw_docs if can_view_document(d, viewer)]
         budgets = [dict(r) for r in con.execute("SELECT * FROM budgets WHERE trip_id=? ORDER BY created_at", (trip_id,))]
         constraints = [dict(r) for r in con.execute("SELECT * FROM constraints WHERE trip_id=? OR (scope='profile' AND member_id IN (SELECT id FROM members WHERE trip_id=?)) ORDER BY category, item_key", (trip_id, trip_id))]
     for day in days:
@@ -251,42 +441,120 @@ def questionnaire_options():
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "ai_provider": os.getenv("AI_PROVIDER", "mock")}
+    return {"ok": True, "ai_provider": os.getenv("AI_PROVIDER", "mock"), "dev_mock_auth": DEV_MOCK_AUTH}
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request):
+    user = get_current_user(request)
+    return {"authenticated": bool(user), "user": user, "dev_mock_auth": DEV_MOCK_AUTH}
+
+
+@app.post("/api/auth/mock-login")
+def mock_login(request: Request, response: Response, payload: MockLoginIn | None = None):
+    if not DEV_MOCK_AUTH:
+        raise HTTPException(403, "Mock auth is disabled")
+    body = payload or MockLoginIn()
+    persona = MOCK_PERSONAS.get(body.preset, MOCK_PERSONAS["owner"])
+    email = (body.email.strip() or persona["email"]).lower()
+    name = body.name.strip() or persona["name"]
+    google_sub = persona["google_sub"] if email == persona["email"] else f"mock-google-{uuid.uuid5(uuid.NAMESPACE_DNS, email)}"
+    stamp = now()
+    with db() as con:
+        existing = con.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+        if existing:
+            user_id = existing["id"]
+            con.execute("UPDATE users SET name=? WHERE id=?", (name, user_id))
+        else:
+            user_id = str(uuid.uuid4())
+            con.execute(
+                "INSERT INTO users (id, email, name, avatar_url, google_sub, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (user_id, email, name, "", google_sub, stamp),
+            )
+        token = secrets.token_urlsafe(32)
+        expires = (datetime.now(timezone.utc) + timedelta(days=SESSION_TTL_DAYS)).isoformat()
+        con.execute("INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)", (token, user_id, stamp, expires))
+        user = dict(con.execute("SELECT id, email, name, avatar_url, google_sub FROM users WHERE id=?", (user_id,)).fetchone())
+    is_secure = request.url.scheme == "https" or os.getenv("COOKIE_SECURE", "").lower() == "true"
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=is_secure,
+        max_age=SESSION_TTL_DAYS * 86400,
+        path="/",
+    )
+    return {"ok": True, "user": user}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request, response: Response):
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if token:
+        with db() as con:
+            con.execute("DELETE FROM sessions WHERE token=?", (token,))
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/trips")
+def list_my_trips(request: Request):
+    user = require_user(request)
+    with db() as con:
+        rows = con.execute(
+            """SELECT t.id, t.name, t.destination, t.start_date, t.end_date, t.currency, t.invite_code,
+                      m.id AS member_id, m.name AS member_name, m.role
+               FROM members m JOIN trips t ON t.id = m.trip_id
+               WHERE m.user_id = ?
+               ORDER BY t.created_at DESC""",
+            (user["id"],),
+        ).fetchall()
+    return {"trips": [dict(r) for r in rows]}
 
 
 @app.post("/api/trips")
-def create_trip(payload: TripCreate):
+def create_trip(request: Request, payload: TripCreate):
+    user = require_user(request)
     trip_id = str(uuid.uuid4())
     member_id = str(uuid.uuid4())
     invite = secrets.token_urlsafe(5).upper()
+    member_name = payload.member_name.strip() or user["name"]
     with db() as con:
         con.execute("INSERT INTO trips VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (trip_id, payload.name, payload.destination, payload.start_date, payload.end_date, payload.timezone, payload.currency, invite, now()))
-        if payload.member_name.strip():
-            con.execute("INSERT INTO members VALUES (?, ?, ?, ?, ?, ?)", (member_id, trip_id, payload.member_name.strip(), "", "owner", now()))
-            con.execute("INSERT INTO profiles VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (member_id, 5000, "[]", "flexible", "flexible", "medium", "none", now(), now()))
+        con.execute("INSERT INTO members (id, trip_id, name, email, role, created_at, user_id) VALUES (?, ?, ?, ?, ?, ?, ?)", (member_id, trip_id, member_name, user["email"], "owner", now(), user["id"]))
+        con.execute("INSERT INTO profiles VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (member_id, 5000, "[]", "flexible", "flexible", "medium", "none", now(), now()))
     return {"trip_id": trip_id, "member_id": member_id, "invite_code": invite}
 
 
 @app.post("/api/join")
-def join_trip(payload: JoinRequest):
+def join_trip(request: Request, payload: JoinRequest):
+    user = require_user(request)
     with db() as con:
         trip = con.execute("SELECT id FROM trips WHERE invite_code=?", (payload.invite_code.strip().upper(),)).fetchone()
         if not trip:
             raise HTTPException(404, "Invite code not found")
+        existing = con.execute("SELECT id FROM members WHERE trip_id=? AND user_id=?", (trip["id"], user["id"])).fetchone()
+        if existing:
+            return {"trip_id": trip["id"], "member_id": existing["id"]}
         member_id = str(uuid.uuid4())
-        con.execute("INSERT INTO members VALUES (?, ?, ?, ?, ?, ?)", (member_id, trip["id"], payload.member_name.strip(), "", "member", now()))
+        member_name = payload.member_name.strip() or user["name"]
+        con.execute("INSERT INTO members (id, trip_id, name, email, role, created_at, user_id) VALUES (?, ?, ?, ?, ?, ?, ?)", (member_id, trip["id"], member_name, user["email"], "member", now(), user["id"]))
         con.execute("INSERT INTO profiles VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (member_id, 5000, "[]", "flexible", "flexible", "medium", "none", now(), now()))
     return {"trip_id": trip["id"], "member_id": member_id}
 
 
 @app.get("/api/trips/{trip_id}")
-def get_trip(trip_id: str):
-    return trip_payload(trip_id)
+def get_trip(request: Request, trip_id: str):
+    user = require_user(request)
+    viewer = require_trip_member(trip_id, user)
+    return trip_payload(trip_id, viewer)
 
 
 @app.post("/api/trips/{trip_id}/preferences")
-def save_preference(trip_id: str, payload: PreferenceIn):
-    trip_or_404(trip_id)
+def save_preference(request: Request, trip_id: str, payload: PreferenceIn):
+    user = require_user(request)
+    require_trip_member(trip_id, user)
     with db() as con:
         member = con.execute("SELECT id FROM members WHERE id=? AND trip_id=?", (payload.member_id, trip_id)).fetchone()
         if not member:
@@ -298,11 +566,10 @@ def save_preference(trip_id: str, payload: PreferenceIn):
 
 
 @app.put("/api/members/{member_id}/profile")
-def save_profile(member_id: str, payload: ProfileIn):
+def save_profile(request: Request, member_id: str, payload: ProfileIn):
+    user = require_user(request)
+    require_member_access(member_id, user)
     with db() as con:
-        member = con.execute("SELECT id FROM members WHERE id=?", (member_id,)).fetchone()
-        if not member:
-            raise HTTPException(404, "Member not found")
         con.execute("""INSERT INTO profiles
           (member_id, walking, food_preferences, lodging_style, transport_style, budget_level, accessibility, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -336,31 +603,34 @@ def save_constraint_rows(scope: str, member_id: str, trip_id: str | None, payloa
 
 
 @app.get("/api/members/{member_id}/profile/questionnaire")
-def get_profile_questionnaire(member_id: str):
+def get_profile_questionnaire(request: Request, member_id: str):
+    user = require_user(request)
+    require_member_access(member_id, user)
     with db() as con:
-        member = con.execute("SELECT id FROM members WHERE id=?", (member_id,)).fetchone()
         rows = [dict(r) for r in con.execute("SELECT * FROM constraints WHERE scope='profile' AND member_id=? ORDER BY category, item_key", (member_id,))]
-    if not member:
-        raise HTTPException(404, "Member not found")
     return {"options": QUESTIONNAIRE_OPTIONS, "constraints": rows}
 
 
 @app.put("/api/members/{member_id}/profile/constraints")
-def update_profile_constraints(member_id: str, payload: ConstraintsIn):
+def update_profile_constraints(request: Request, member_id: str, payload: ConstraintsIn):
+    user = require_user(request)
+    require_member_access(member_id, user)
     return save_constraint_rows("profile", member_id, None, payload)
 
 
 @app.get("/api/trips/{trip_id}/questionnaire")
-def get_trip_questionnaire(trip_id: str):
-    trip_or_404(trip_id)
+def get_trip_questionnaire(request: Request, trip_id: str):
+    user = require_user(request)
+    require_trip_member(trip_id, user)
     with db() as con:
         rows = [dict(r) for r in con.execute("SELECT * FROM constraints WHERE scope='trip' AND trip_id=? ORDER BY member_id, category, item_key", (trip_id,))]
     return {"options": QUESTIONNAIRE_OPTIONS, "trip": trip_or_404(trip_id), "constraints": rows}
 
 
 @app.put("/api/trips/{trip_id}/members/{member_id}/constraints")
-def update_trip_constraints(trip_id: str, member_id: str, payload: ConstraintsIn):
-    trip_or_404(trip_id)
+def update_trip_constraints(request: Request, trip_id: str, member_id: str, payload: ConstraintsIn):
+    user = require_user(request)
+    require_trip_member(trip_id, user)
     with db() as con:
         member = con.execute("SELECT id FROM members WHERE id=? AND trip_id=?", (member_id, trip_id)).fetchone()
     if not member:
@@ -369,8 +639,9 @@ def update_trip_constraints(trip_id: str, member_id: str, payload: ConstraintsIn
 
 
 @app.post("/api/trips/{trip_id}/date-range-proposals")
-def propose_date_range(trip_id: str, payload: DateProposalIn):
-    trip_or_404(trip_id)
+def propose_date_range(request: Request, trip_id: str, payload: DateProposalIn):
+    user = require_user(request)
+    require_trip_member(trip_id, user)
     with db() as con:
         member = con.execute("SELECT id FROM members WHERE id=? AND trip_id=?", (payload.member_id, trip_id)).fetchone()
         if not member:
@@ -380,19 +651,21 @@ def propose_date_range(trip_id: str, payload: DateProposalIn):
 
 
 @app.put("/api/trips/{trip_id}/date-range")
-def update_date_range(trip_id: str, payload: DateRangeUpdate):
-    trip_or_404(trip_id)
+def update_date_range(request: Request, trip_id: str, payload: DateRangeUpdate):
+    user = require_user(request)
+    viewer = require_trip_member(trip_id, user)
+    if viewer["role"] != "owner":
+        raise HTTPException(403, "Only the trip owner can update the date range")
     with db() as con:
-        owner = con.execute("SELECT role FROM members WHERE id=? AND trip_id=?", (payload.member_id, trip_id)).fetchone()
-        if not owner or owner["role"] != "owner":
-            raise HTTPException(403, "Only the trip owner can update the date range")
         con.execute("UPDATE trips SET start_date=?, end_date=? WHERE id=?", (payload.start_date, payload.end_date, trip_id))
     return {"ok": True}
 
 
 @app.get("/api/trips/{trip_id}/conflicts")
-def get_conflicts(trip_id: str):
-    data = trip_payload(trip_id)
+def get_conflicts(request: Request, trip_id: str):
+    user = require_user(request)
+    viewer = require_trip_member(trip_id, user)
+    data = trip_payload(trip_id, viewer)
     hard = [row for row in data["constraints"] if row["severity"] == "unacceptable" and row["category"] != "metadata"]
     by_key = {}
     for row in hard:
@@ -406,39 +679,119 @@ def get_conflicts(trip_id: str):
 
 
 @app.post("/api/trips/{trip_id}/ideas")
-def add_idea(trip_id: str, payload: IdeaIn):
-    trip_or_404(trip_id)
+def add_idea(request: Request, trip_id: str, payload: IdeaIn):
+    user = require_user(request)
+    viewer = require_trip_member(trip_id, user)
+    member_id = payload.member_id or viewer["id"]
     with db() as con:
-        con.execute("INSERT INTO ideas VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (str(uuid.uuid4()), trip_id, payload.member_id, payload.title, payload.url, payload.notes, "open", now()))
+        con.execute("INSERT INTO ideas VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (str(uuid.uuid4()), trip_id, member_id, payload.title, payload.url, payload.notes, "open", now()))
     return {"ok": True}
 
 
 @app.post("/api/trips/{trip_id}/days")
-def add_day(trip_id: str, payload: DayIn):
-    trip_or_404(trip_id)
+def add_day(request: Request, trip_id: str, payload: DayIn):
+    user = require_user(request)
+    require_trip_member(trip_id, user)
     with db() as con:
         con.execute("INSERT INTO days VALUES (?, ?, ?, ?, ?, ?)", (str(uuid.uuid4()), trip_id, payload.day_date, payload.title, json.dumps(payload.items, ensure_ascii=False), now()))
     return {"ok": True}
 
 
 @app.post("/api/trips/{trip_id}/budgets")
-def add_budget(trip_id: str, payload: BudgetIn):
-    trip_or_404(trip_id)
+def add_budget(request: Request, trip_id: str, payload: BudgetIn):
+    user = require_user(request)
+    require_trip_member(trip_id, user)
     with db() as con:
         con.execute("INSERT INTO budgets VALUES (?, ?, ?, ?, ?, ?)", (str(uuid.uuid4()), trip_id, payload.label, payload.amount, payload.currency, now()))
     return {"ok": True}
 
 
 @app.post("/api/trips/{trip_id}/documents")
-async def upload_document(trip_id: str, file: UploadFile = File(...)):
-    trip_or_404(trip_id)
-    document_id = str(uuid.uuid4())
+async def upload_document(request: Request, trip_id: str, file: UploadFile = File(...)):
+    user = require_user(request)
+    viewer = require_trip_member(trip_id, user)
     safe_name = Path(file.filename or "upload").name
-    target = UPLOADS / f"{document_id}-{safe_name}"
-    target.write_bytes(await file.read())
+    ext = Path(safe_name).suffix.lower()
+    if ext not in ALLOWED_DOC_EXTENSIONS:
+        raise HTTPException(400, f"Unsupported file type: {ext or 'unknown'}. Allowed: {', '.join(sorted(ALLOWED_DOC_EXTENSIONS))}")
+    content = await file.read()
+    if not content:
+        raise HTTPException(400, "Empty file")
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)}MB limit")
+    document_id = str(uuid.uuid4())
+    storage_key = f"{uuid.uuid4()}{ext}"
+    mime_type = file.content_type or "application/octet-stream"
+    stored_path = storage.save(storage_key, content, mime_type)
     with db() as con:
-        con.execute("INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?)", (document_id, trip_id, safe_name, str(target), "尚未摘要。可使用 AI 摘要功能。", now()))
-    return {"ok": True, "document_id": document_id}
+        con.execute(
+            """INSERT INTO documents
+               (id, trip_id, filename, path, summary, created_at, uploader_id, visibility, storage_key, mime_type, size_bytes)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (document_id, trip_id, safe_name, stored_path, "尚未摘要。可使用 AI 摘要功能。", now(), viewer["id"], "private", storage_key, mime_type, len(content)),
+        )
+    return {"ok": True, "document_id": document_id, "visibility": "private"}
+
+
+@app.patch("/api/trips/{trip_id}/documents/{doc_id}")
+def update_document_visibility(request: Request, trip_id: str, doc_id: str, payload: DocumentVisibilityIn):
+    user = require_user(request)
+    viewer = require_trip_member(trip_id, user)
+    if payload.visibility not in {"private", "trip_shared"}:
+        raise HTTPException(422, "Invalid visibility")
+    with db() as con:
+        doc = con.execute("SELECT * FROM documents WHERE id=? AND trip_id=?", (doc_id, trip_id)).fetchone()
+        if not doc:
+            raise HTTPException(404, "Document not found")
+        if doc["uploader_id"] != viewer["id"] and viewer["role"] != "owner":
+            raise HTTPException(403, "Only uploader or trip owner can change visibility")
+        con.execute("UPDATE documents SET visibility=? WHERE id=?", (payload.visibility, doc_id))
+    return {"ok": True, "document_id": doc_id, "visibility": payload.visibility}
+
+
+@app.get("/api/trips/{trip_id}/documents/{doc_id}/download")
+def download_document(request: Request, trip_id: str, doc_id: str):
+    user = require_user(request)
+    viewer = require_trip_member(trip_id, user)
+    with db() as con:
+        doc = con.execute("SELECT * FROM documents WHERE id=? AND trip_id=?", (doc_id, trip_id)).fetchone()
+    if not doc:
+        raise HTTPException(404, "Document not found")
+    doc_dict = dict(doc)
+    if not can_view_document(doc_dict, viewer):
+        raise HTTPException(403, "Not allowed to view this document")
+    key = doc_dict.get("storage_key")
+    if key:
+        data = storage.read(key)
+    else:
+        legacy_path = Path(doc_dict["path"])
+        if not legacy_path.is_file():
+            raise HTTPException(404, "File not found")
+        data = legacy_path.read_bytes()
+    media_type = doc_dict.get("mime_type") or "application/octet-stream"
+    return FastAPIResponse(
+        content=data,
+        media_type=media_type,
+        headers={"Content-Disposition": f'inline; filename="{doc_dict["filename"]}"'},
+    )
+
+
+@app.delete("/api/trips/{trip_id}/documents/{doc_id}")
+def delete_document(request: Request, trip_id: str, doc_id: str):
+    user = require_user(request)
+    viewer = require_trip_member(trip_id, user)
+    with db() as con:
+        doc = con.execute("SELECT * FROM documents WHERE id=? AND trip_id=?", (doc_id, trip_id)).fetchone()
+        if not doc:
+            raise HTTPException(404, "Document not found")
+        if doc["uploader_id"] != viewer["id"] and viewer["role"] != "owner":
+            raise HTTPException(403, "Only uploader or trip owner can delete this document")
+        con.execute("DELETE FROM documents WHERE id=?", (doc_id,))
+    if doc["storage_key"]:
+        storage.delete(doc["storage_key"])
+    elif doc["path"] and Path(doc["path"]).is_file():
+        Path(doc["path"]).unlink()
+    return {"ok": True}
 
 
 def local_ai(system, prompt):
@@ -450,6 +803,24 @@ def local_ai(system, prompt):
     with urllib.request.urlopen(req, timeout=300) as response:
         result = json.loads(response.read())
     return result.get("message", {}).get("content", ""), os.getenv("OLLAMA_MODEL", "local")
+
+
+def gemini_ai(system, prompt):
+    key = os.getenv("GEMINI_API_KEY", "")
+    if not key:
+        raise RuntimeError("GEMINI_API_KEY is not configured")
+    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+    body = json.dumps({
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 1800},
+    }).encode()
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=90) as response:
+        result = json.loads(response.read())
+    parts = result["candidates"][0]["content"]["parts"]
+    return "".join(p.get("text", "") for p in parts), model
 
 
 def claude_ai(system, prompt):
@@ -465,8 +836,10 @@ def claude_ai(system, prompt):
 
 def mock_ai(data):
     names = "、".join(m["name"] for m in data["members"]) or "家人"
-    ideas = "、".join(i["title"] for i in data["ideas"]) or "宮島、和平紀念公園、廣島市區"
-    return f"{names}的初步共識建議：以廣島市區為基地，安排一天宮島、一天市區文化景點，保留半天彈性。\n\n目前收到的想法：{ideas}\n\n請先確認日期、步行量與住宿位置，再核對交通和票價。", "demo"
+    if not data["ideas"]:
+        return "目前還沒有收集靈感，先去新增幾個想去的地點再來整理吧。", "demo"
+    ideas = "、".join(i["title"] for i in data["ideas"])
+    return f"{names}的初步共識建議：已收到 {len(data['ideas'])} 個想去的地方（{ideas}）。建議先確認出發日期、步行量與住宿位置，再核對交通和票價。", "demo"
 
 
 PLAN_SYSTEM = """你是家庭旅遊規劃助理，一律使用繁體中文。
@@ -566,29 +939,38 @@ def plan_brief(data):
 
 
 @app.post("/api/trips/{trip_id}/ai/plan")
-def generate_plan(trip_id: str):
-    data = trip_payload(trip_id)
+def generate_plan(request: Request, trip_id: str):
+    user = require_user(request)
+    viewer = require_trip_member(trip_id, user)
+    data = trip_payload(trip_id, viewer)
     prompt = plan_brief(data) + "\n\n" + PLAN_FORMAT
     provider = os.getenv("AI_PROVIDER", "mock")
+    if not data["ideas"]:
+        return {"provider": "guide", "model": "guide", "result": "目前還沒有收集靈感，先去新增幾個想去的地點再來整理吧。"}
     try:
         if provider == "ollama":
             result, model = local_ai(PLAN_SYSTEM, prompt)
+        elif provider == "gemini":
+            result, model = gemini_ai(PLAN_SYSTEM, prompt)
         elif provider == "claude":
             result, model = claude_ai(PLAN_SYSTEM, prompt)
         else:
             result, model = mock_ai(data)
     except Exception as exc:
-        result, model = mock_ai(data)
-        result += f"\n\n（AI 服務暫時不可用，已使用本機示範結果：{type(exc).__name__}）"
-        provider = "mock-fallback"
+        print(f"AI plan error ({provider}): {type(exc).__name__}: {exc}")
+        result = "目前無法連線到 AI 服務，暫時無法自動整理。\n\n建議您先與家人確認出發日期、步行量與住宿位置，稍後再試一次。"
+        model = "unavailable"
+        provider = "unavailable"
     with db() as con:
         con.execute("INSERT INTO ai_runs VALUES (?, ?, ?, ?, ?, ?, ?)", (str(uuid.uuid4()), trip_id, provider, model, "plan", result, now()))
     return {"provider": provider, "model": model, "result": result}
 
 
 @app.get("/api/trips/{trip_id}/export")
-def export_trip(trip_id: str):
-    data = trip_payload(trip_id)
+def export_trip(request: Request, trip_id: str):
+    user = require_user(request)
+    viewer = require_trip_member(trip_id, user)
+    data = trip_payload(trip_id, viewer)
     trip = data["trip"]
     lines = [f"# {trip['name']}", f"\n目的地：{trip['destination']}", f"日期：{trip['start_date']} - {trip['end_date']}", f"邀請碼：{trip['invite_code']}", "\n## 成員"]
     lines += [f"- {m['name']}" for m in data["members"]]
@@ -600,12 +982,21 @@ def export_trip(trip_id: str):
 
 
 @app.delete("/api/trips/{trip_id}")
-def delete_trip(trip_id: str):
-    trip_or_404(trip_id)
+def delete_trip(request: Request, trip_id: str):
+    user = require_user(request)
+    viewer = require_trip_member(trip_id, user)
+    if viewer["role"] != "owner":
+        raise HTTPException(403, "Only trip owner can delete this trip")
     with db() as con:
-        for table in ["members", "preferences", "ideas", "days", "documents", "budgets", "ai_runs"]:
+        docs = [dict(r) for r in con.execute("SELECT path, storage_key FROM documents WHERE trip_id=?", (trip_id,))]
+        for table in ["members", "preferences", "ideas", "days", "documents", "budgets", "ai_runs", "constraints", "date_range_proposals"]:
             con.execute(f"DELETE FROM {table} WHERE trip_id=?", (trip_id,))
         con.execute("DELETE FROM trips WHERE id=?", (trip_id,))
+    for doc in docs:
+        if doc.get("storage_key"):
+            storage.delete(doc["storage_key"])
+        elif doc.get("path") and Path(doc["path"]).is_file():
+            Path(doc["path"]).unlink()
     return {"ok": True}
 
 
