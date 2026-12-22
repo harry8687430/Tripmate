@@ -41,7 +41,7 @@ Family Trip Planner 希望協助一個家庭把分散在訊息、連結與成員
   -明確例外
   -彈性
   -表態或不表態的妥協意願
-- 三態問卷約束：`neutral`、`avoid`、`unacceptable`。
+- 三態問卷約束：`neutral`、`avoid`、`unacceptable`（早期基線；`SPEC.md` v1.1 改為 `yes`／`no`／`any`，`no` 含過敏只作提醒，程式碼待遷移）。
 - 支援各分類內可重複新增的自訂項目。
 - 想法收集及外部連結。
 - 每日行程項目。
@@ -98,6 +98,18 @@ Family Trip Planner 希望協助一個家庭把分散在訊息、連結與成員
 - 產品預計以 MIT license 開源。
 - 未來可能以 Capacitor 封裝；先維持核心流程與資料模型可移植。
 - `user-entered`名稱、備註、日記與文件內容保持不變，只翻譯介面字串。
+- **AI 資料存取與向量資料庫決策**：單一家庭、單趟旅程規模不導入向量資料庫／RAG，維持以 SQLite 進行確定性合併、交集與衝突預檢（`server/app.py` 的 `plan_brief` / `_collect_group_summary`）再送入 LLM；未來若有跨多趟歷史旅程或大量長篇檔案搜尋需求，再優先評估 SQLite FTS5 或 `sqlite-vec`。
+
+## AI 後端前處理盤點（已修正 vs 待補齊）
+
+- **已修正（`server/app.py`）**：
+  - `plan_brief` 已改為只納入未婉拒（`participation_status != "declined"`）的成員，並改用 `date_analysis`（含 `companion_links` 傳遞後的 `effective_unavailable` 與 `best_dates`）。
+  - 新增 `_collect_group_summary` 預先計算群組硬限制／硬需求、步數上限交集、預算交集與衝突預檢、天數偏好差異。
+  - `plan_brief` 納入文件摘要時強制過濾只取 `visibility == "trip_shared"`，避免 `private` 文件透過共享的 `ai_runs` 結果外洩。
+- **待補齊（後續實作）**：
+  - `documents.summary` 目前僅有佔位文字，尚未實作 PDF 抽字／多模態摘要管線。
+  - `ideas.url` 尚未實作後端抓取代標題與摘要（須含 SSRF 防護）。
+  - AI 規劃輸出尚未改為 Structured Outputs（JSON Schema）以直接匯入 `days` / `budgets`。
 
 ## 已知限制與延期項目
 
@@ -115,7 +127,7 @@ Family Trip Planner 希望協助一個家庭把分散在訊息、連結與成員
 - 自動訂票、付款。
 - 即時交通 API。
 - Embedded maps。
--複雜費用分攤。
+-複雜費用分攤（`SPEC.md` v1.1 已排程於第 ⑥ 階段）。
 - Push notifications。
 - 公開旅程或社群旅遊內容。
 - 訂閱制／計費功能。
@@ -159,7 +171,7 @@ Family Trip Planner 希望協助一個家庭把分散在訊息、連結與成員
 1. **登入與加入旅程**：目前為「模擬 Google 登入」（`DEV_MOCK_AUTH` 概念，提供一鍵模擬不同家庭角色登入並簽發 Cookie Session）+ 建立旅程／邀請碼加入；正式 Google OAuth 2.0 / OIDC 待實作。
 2. **旅程總覽（Overview）**：顯示成員、想法、行程日、預算統計與一鍵「請 AI 整理」（目前未連外部 AI 時回傳示範整理結果）。
 3. **家人偏好（Preferences）**：已區分「個人平常習慣（`user_profiles`）」與「本次旅程例外（`trip_questionnaires`）」，支援三態約束（硬限制／軟條件／無特殊要求）與不可配合日期。
-4. **一起規劃（Plan together）**：**純前端 UI 示範，尚未接後端**（展示「篩選候選景點 → 家人評分 → 決定住宿 → 產生草案與微調」4 步驟引導流程，待方向確認後再開發後端 API）。
+4. **一起規劃（Plan together）**：**純前端 UI 示範，尚未接後端**（展示「篩選候選景點 → 家人評分 → 決定住宿 → 產生草案與微調」4 步驟引導流程）。`SPEC.md` v1.1 已定案以「領隊定框架 → AI 初版 → 分歧處投票／抽籤 → AI 排細節 → 領隊對話微調」取代。
 5. **靈感收集（Ideas）**：已可收集景點、餐廳、住宿連結與備註。
 6. **確認行程（Itinerary）**：整理並檢視已定案的每日行程（日期、標題、項目）。
 7. **文件整理（Documents）& 簡易預算（Budget）**：文件支援 PDF／圖片上傳與私密／共享概念（本機目前使用 `LocalStorage` 實作預設 `private` + 上傳後彈窗確認共享；實作上雲時須對齊 `SPEC.md` 的 R2 Private Bucket + Presigned URL / 串流代理）；簡易預算提供大項預估紀錄與總額，不含複雜分帳。
@@ -187,9 +199,12 @@ Family Trip Planner 希望協助一個家庭把分散在訊息、連結與成員
    - 撰寫整合 Litestream（R2 `litestream/` 前綴複寫與啟動還原）的容器啟動腳本與 Cloud Run 部署設定（`max-instances=1`、`min-instances=0`），完成 Secret Manager 注入與端到端 smoke test。
 
 6. **驗證核心商業邏輯與長輩手機工作流**
-   - 確認 `neutral`／`avoid`／`unacceptable` 在 UI、儲存與匯出一致，旅程例外不覆寫個人通例，且 AI 衝突呈現不替成員決定妥協。
+   - 確認三態 `yes`／`no`／`any`（SPEC v1.1）在 UI、儲存與匯出一致並完成舊值遷移，旅程例外不覆寫個人通例，且 AI 衝突以投票選項呈現、不替成員決定妥協。
 
-7. **開源整理與後續模組（延後）**
+7. **SPEC v1.1 新功能（雲端上線後依序）**
+   - ② 訂票文件 AI 擷取並轉為行程固定錨點 → ③ 簡化 5 題問卷＋投票／抽籤＋代理成員 → ④ 跟團等級結構化行程＋AI 修改提案與版本 → ⑤ 今日模式＋離線唯讀＋唯讀分享連結 → ⑥ 記帳分帳。
+
+8. **開源整理與後續模組（延後）**
    - 待私人雲端穩定供廣島旅行規劃使用後，再進行去敏感化、MIT 開源發布與依家庭實際需求評估的新功能。
 
 ## GitHub 協作建議

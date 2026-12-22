@@ -8,8 +8,9 @@
 - The product is private by default. Do not introduce public trip discovery or public user content in the MVP.
 - Keep API keys (including `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_CLIENT_SECRET`, and R2 credentials) server-side only via environment variables or Secret Manager. Do not send provider keys to the browser.
 - Separate reusable personal profile preferences from trip-specific expectations. Never use a one-off trip exception to overwrite a person's long-term profile.
-- Questionnaire constraints use `neutral`, `avoid`, and `unacceptable`; preserve this distinction in storage, exports, AI prompts, and UI.
-- Food safety is not the same as dislike: allergies and complete prohibitions must remain hard constraints, with custom items supported.
+- Product positioning (SPEC v1.1): make independent travel feel like a guided group tour — the trip owner acts as tour leader and plans with AI; family members fill only 5 required questions and vote.
+- Questionnaire constraints use `yes` (可以), `no` (不可以), and `any` (無所謂); preserve this in storage, exports, AI prompts, and UI. Legacy mapping: `neutral`→`any`, `avoid`/`unacceptable`→`no`.
+- `no` (including allergies and food prohibitions) is a visible warning only, never an exclusion filter; allergy-related items must still be highlighted prominently. Member unavailable dates remain a scheduling hard constraint.
 
 ## Stack
 - Frontend: React + TypeScript + Vite in `web/`.
@@ -28,14 +29,17 @@
 - Traditional Chinese and English are the supported UI locales. Keep date, time, timezone, and currency formatting locale-aware.
 - Theme defaults to the system preference and supports manual light/dark overrides.
 - **Dual-layer auth**: use **Google OAuth 2.0 / OpenID Connect** one-click login (`HttpOnly` / `Secure` / `SameSite=Lax` cookie session; `DEV_MOCK_AUTH` retained for local dev) paired with **trip invitation codes** bound to `trip_members` (`owner` and `member` roles). Real email magic links are deferred.
-- The current MVP is online-first. Cache the app shell, but do not claim full offline editing until conflict handling exists.
+- The app is online-first for editing. Itinerary data and `trip_shared` tickets are cached for offline read-only viewing (Today mode); do not claim offline editing until conflict handling exists.
 - Use MIT licensing for the open-source codebase. Never include family data, `.env`, API keys, or generated `data/` in the repository.
 
 ## Scope boundaries
 - Current MVP: trip creation/joining, preferences, ideas and links, AI planning, days, uploaded documents, simple budget, and export/delete API surfaces.
-- Explicitly deferred: automatic booking/payment, live transport APIs, embedded maps, complex expense splitting, push notifications, public trips, subscriptions, and full offline editing.
+- Planned (SPEC v1.1, in priority order): cloud deployment → AI booking-document extraction as fixed itinerary anchors → simplified questionnaire + polls/lottery + proxy members → tour-grade structured itinerary with AI diff proposals and versions → Today mode + offline read-only + read-only share links → expense tracking and splitting.
+- Polls: one member one vote, the owner cannot override results, ties are broken by a recorded lottery.
+- Explicitly deferred: automatic booking/payment, live transport APIs, embedded maps (Google Maps URL links are allowed), push notifications, public trips, subscriptions, and full offline editing.
 - AI-generated transport, prices, hotels, and flights are suggestions only and require human verification.
-- AI precedence rule: a trip-specific expectation overrides a general profile preference for that trip. Conflicting member expectations become explicit discussion items with alternatives; the AI must not choose a person to sacrifice or assume consent.
+- AI precedence rule: a trip-specific expectation overrides a general profile preference for that trip. Conflicting member expectations become 2–3 poll options; the AI must not choose a person to sacrifice or assume consent.
+- AI must never modify the confirmed itinerary directly: it produces diff proposals that the owner applies, every apply is versioned, and booking-backed anchors cannot be moved by AI.
 
 ## Product horizons
 - Short term: get the **private cloud deployment** (Cloud Run + Litestream + R2 + Google OAuth + Gemini) running reliably first, and validate the Hiroshima family workflow with older family members.
