@@ -1,7 +1,7 @@
 import {useState} from 'react';
-import {Check, ChevronDown, ChevronUp, HeartHandshake, Plus, Save, Users} from 'lucide-react';
+import {CalendarCheck2, Check, ChevronDown, ChevronUp, HeartHandshake, Link2, Plus, Save, Trash2, UserPlus, Users} from 'lucide-react';
 
-const api=async(path:string,options:RequestInit={})=>{const r=await fetch('/api'+path,{headers:{'Content-Type':'application/json',...(options.headers||{})},...options});if(!r.ok)throw new Error(await r.text());return r.json()};
+const api=async(path:string,options:RequestInit={})=>{const r=await fetch('/api'+path,{credentials:'include',headers:{'Content-Type':'application/json',...(options.headers||{})},...options});if(!r.ok)throw new Error(await r.text());return r.json()};
 const goals=['櫻花／自然','美食','歷史文化','購物','親子','動物／水族館','溫泉／放鬆','攝影','動漫／遊戲','夜生活','保留自由時間'];
 const presets:any={
   diet:['海鮮','甲殼類','貝類','生食','牛肉','素食','蛋','牛奶／乳製品','花生','堅果','黃豆／豆類','小麥／麩質','魚類','芝麻','蕎麥','芥末','奇異果','豬肉','雞肉','酒精','香菜','芹菜','洋蔥／蒜','辛辣','魚腥味','發酵食品','納豆','內臟','肥肉','甜食','苦味蔬菜','純素','清真'],
@@ -149,57 +149,236 @@ function Slider({label,value,setValue,max=40000}:any){return <label className="r
 
 function DateCalendar({start,end,unavailable,maybe,setDateState}:any){const days=datesBetween(start,end);return <div className="date-calendar"><div className="calendar-legend"><span><i className="legend-dot available"/>可配合</span><span><i className="legend-dot maybe"/>可能無法</span><span><i className="legend-dot unavailable"/>完全無法</span></div><div className="calendar-grid">{days.map(day=>{const state=unavailable.includes(day)?'unavailable':maybe.includes(day)?'maybe':'available';const next=state==='available'?'maybe':state==='maybe'?'unavailable':'available';return <button type="button" key={day} className={`calendar-day ${state}`} onClick={()=>setDateState(day,next)}>{day.slice(5).replace('-','/')}<small>{state==='available'?'可配合':state==='maybe'?'可能無法':'無法配合'}</small></button>})}</div>{!days.length&&<p className="form-help">發起人設定旅程日期範圍後，這裡會出現可點選的行事曆。</p>}</div>}
 
+export function readConstraintMeta(rows:any[]){try{return JSON.parse(rows.find((x:any)=>x.category==='metadata')?.notes||'{}')}catch{return{}}}
+export function initialConstraintValues(rows:any[]){return rows.reduce((o:any,r:any)=>{if(r.category!=='metadata')o[r.item_key]=r.severity;return o},{})}
+export function customConstraintValues(rows:any[]){return rows.reduce((o:any,r:any)=>{if(r.source==='custom'){(o[r.category]||(o[r.category]=[])).push(r.label)}return o},{})}
+export function buildConstraintRows(values:any,custom:any){
+  return Object.entries(values).filter(([_,v])=>v!=='neutral').map(([key,v])=>{
+    const [category,...rest]=key.split(':');
+    const label=rest.join(':');
+    return{category,item_key:key,label,severity:v,source:(custom[category]||[]).includes(label)?'custom':'preset',notes:''};
+  });
+}
+
+export function PersonalProfileFields({values,setValues,custom,setCustom,wMin,setWMin,wMax,setWMax,wOcc,setWOcc}:any){
+  return <>
+    <div className="range-grid">
+      <Slider label="舒適步行下限" value={wMin} setValue={setWMin}/>
+      <Slider label="舒適步行上限" value={wMax} setValue={setWMax}/>
+      <Slider label="偶爾可接受上限" value={wOcc} setValue={setWOcc} max={50000}/>
+    </div>
+    {['diet','lodging','transport','activity'].map(c=><Group key={c} category={c} values={values} setValues={setValues} custom={custom} setCustom={setCustom}/>)}
+  </>;
+}
+
 export default function People({trip,t,memberId,refresh,flash}:any){
   const profileRows=trip.constraints?.filter((x:any)=>x.scope==='profile'&&x.member_id===memberId)||[];
   const tripRows=trip.constraints?.filter((x:any)=>x.scope==='trip'&&x.member_id===memberId)||[];
-  const readMeta=(rows:any[])=>{try{return JSON.parse(rows.find((x:any)=>x.category==='metadata')?.notes||'{}')}catch{return{}}};
-  const pm=readMeta(profileRows),tm=readMeta(tripRows);
-  const initial=(rows:any[])=>rows.reduce((o:any,r:any)=>{if(r.category!=='metadata')o[r.item_key]=r.severity;return o},{});
-  const customFrom=(rows:any[])=>rows.reduce((o:any,r:any)=>{if(r.source==='custom'){(o[r.category]||(o[r.category]=[])).push(r.label)}return o},{});
-  const [profileValues,setProfileValues]=useState(initial(profileRows));
-  const [tripValues,setTripValues]=useState(initial(tripRows));
-  const [profileCustom,setProfileCustom]=useState(customFrom(profileRows));
-  const [tripCustom,setTripCustom]=useState(customFrom(tripRows));
-  const [pMin,setPMin]=useState(pm.walking_min??3000);
-  const [pMax,setPMax]=useState(pm.walking_max??12000);
-  const [pOcc,setPOcc]=useState(pm.walking_occasional_max??20000);
-  const [tMin,setTMin]=useState(tm.walking_min??pMin);
-  const [tMax,setTMax]=useState(tm.walking_max??pMax);
-  const [tOcc,setTOcc]=useState(tm.walking_occasional_max??pOcc);
+  const pm=readConstraintMeta(profileRows),tm=readConstraintMeta(tripRows);
+  const seedRows=tripRows.length?tripRows:profileRows;
+  const [tripValues,setTripValues]=useState(initialConstraintValues(seedRows));
+  const [tripCustom,setTripCustom]=useState(customConstraintValues(seedRows));
+  const [tMin,setTMin]=useState(tm.walking_min??pm.walking_min??3000);
+  const [tMax,setTMax]=useState(tm.walking_max??pm.walking_max??12000);
+  const [tOcc,setTOcc]=useState(tm.walking_occasional_max??pm.walking_occasional_max??20000);
   const [budgetMin,setBudgetMin]=useState(tm.budget_min??'');
   const [budgetMax,setBudgetMax]=useState(tm.budget_max??'');
+  const [preferredDays,setPreferredDays]=useState(tm.preferred_days??'');
+  const [syncToProfile,setSyncToProfile]=useState(false);
   const owner=trip.members.find((m:any)=>m.id===memberId)?.role==='owner';
   const [startDate,setStartDate]=useState(trip.trip.start_date||tm.start_date||'');
   const [endDate,setEndDate]=useState(trip.trip.end_date||tm.end_date||'');
   const [unavailable,setUnavailable]=useState<string[]>(tm.unavailable_dates||[]);
   const [maybe,setMaybe]=useState<string[]>(tm.maybe_dates||[]);
-  const tabKey=`questionnaire-tab:${memberId}`;
-  const [tab,setTab]=useState(()=>localStorage.getItem(tabKey)==='profile'?'profile':'trip');
-  const openTab=(value:string)=>{setTab(value);localStorage.setItem(tabKey,value)};
+  const [tab,setTab]=useState<'mine'|'companions'>('mine');
+  const [depName,setDepName]=useState('');
+  const [depRelation,setDepRelation]=useState('小孩／長輩（代管）');
+  const [linkTarget,setLinkTarget]=useState('');
+  const [linkRelation,setLinkRelation]=useState('必須同行');
+  const [stayNote,setStayNote]=useState('');
+  const dateConfirmed=trip.trip.date_status==='confirmed';
+  const analysis=trip.date_analysis||{days:[],best_dates:[],max_available_count:0,completely_unavailable:[],effective_unavailable:{}};
+  const myMember=trip.members.find((m:any)=>m.id===memberId);
+  const links=trip.companion_links||[];
   const setDateState=(day:string,state:string)=>{
     setUnavailable(old=>state==='unavailable'?[...old.filter(x=>x!==day),day]:old.filter(x=>x!==day));
     setMaybe(old=>state==='maybe'?[...old.filter(x=>x!==day),day]:old.filter(x=>x!==day));
   };
-  const rows=(values:any,custom:any)=>Object.entries(values).filter(([_,v])=>v!=='neutral').map(([key,v])=>{
-    const [category,...rest]=key.split(':');
-    const label=rest.join(':');
-    return{category,item_key:key,label,severity:v,source:(custom[category]||[]).includes(label)?'custom':'preset',notes:''};
-  });
-  const save=async()=>{
+  const confirmDateRange=async(nextStatus:'confirmed'|'pending')=>{
+    if(nextStatus==='confirmed'&&(!startDate||!endDate)){flash('請先選擇旅程起始日與結束日');return;}
+    await api(`/trips/${trip.trip.id}/date-range`,{method:'PUT',body:JSON.stringify({member_id:memberId,start_date:startDate,end_date:endDate,date_status:nextStatus})});
+    await refresh();
+    flash(nextStatus==='confirmed'?'已確定出遊時間':'已切換為日期討論中');
+  };
+  const addDependent=async()=>{
+    if(!depName.trim())return;
+    await api(`/trips/${trip.trip.id}/companions`,{method:'POST',body:JSON.stringify({mode:'dependent',name:depName.trim(),relation:depRelation})});
+    setDepName('');
+    await refresh();
+    flash('已新增代管同行旅伴');
+  };
+  const linkCompanion=async()=>{
+    if(!linkTarget)return;
+    await api(`/trips/${trip.trip.id}/companions`,{method:'POST',body:JSON.stringify({mode:'link',target_member_id:linkTarget,relation:linkRelation})});
+    setLinkTarget('');
+    await refresh();
+    flash('已綁定必須同行旅伴');
+  };
+  const unlinkCompanion=async(linkId:string)=>{
+    await api(`/trips/${trip.trip.id}/companions/${linkId}`,{method:'DELETE'});
+    await refresh();
+    flash('已解除同行綁定');
+  };
+  const submitStayRequest=async(action:'request_stay'|'leave'|'rejoin')=>{
+    await api(`/trips/${trip.trip.id}/members/${memberId}/stay-request`,{method:'POST',body:JSON.stringify({action,note:stayNote})});
+    await refresh();
+    flash(action==='request_stay'?'已送出續留群組申請，等待發起人同意':action==='leave'?'已標記不參加此趟旅程':'已恢復參與狀態');
+  };
+  const decideStay=async(targetMemberId:string,approve:boolean)=>{
+    await api(`/trips/${trip.trip.id}/members/${targetMemberId}/stay-decision`,{method:'POST',body:JSON.stringify({approve})});
+    await refresh();
+    flash(approve?'已同意該成員續留群組':'已標記該成員不續留');
+  };
+  const save=async(sync=syncToProfile)=>{
     if(owner&&(startDate!==trip.trip.start_date||endDate!==trip.trip.end_date)){
       await api(`/trips/${trip.trip.id}/date-range`,{method:'PUT',body:JSON.stringify({member_id:memberId,start_date:startDate,end_date:endDate})});
     }
-    const metadata=(profile:boolean)=>({walking_min:profile?pMin:tMin,walking_max:profile?pMax:tMax,walking_occasional_max:profile?pOcc:tOcc,budget_min:profile?null:Number(budgetMin)||null,budget_max:profile?null:Number(budgetMax)||null,start_date:profile?'':startDate,end_date:profile?'':endDate,unavailable_dates:profile?[]:unavailable,maybe_dates:profile?[]:maybe});
-    await api(`/members/${memberId}/profile/constraints`,{method:'PUT',body:JSON.stringify({constraints:rows(profileValues,profileCustom),...metadata(true)})});
-    await api(`/trips/${trip.trip.id}/members/${memberId}/constraints`,{method:'PUT',body:JSON.stringify({constraints:rows(tripValues,tripCustom),...metadata(false)})});
+    const payload={
+      constraints:buildConstraintRows(tripValues,tripCustom),
+      walking_min:tMin,walking_max:tMax,walking_occasional_max:tOcc,
+      budget_min:Number(budgetMin)||null,budget_max:Number(budgetMax)||null,
+      preferred_days:Number(preferredDays)||null,
+      start_date:startDate,end_date:endDate,
+      unavailable_dates:unavailable,maybe_dates:maybe,
+      sync_to_user_profile:sync,
+    };
+    await api(`/trips/${trip.trip.id}/members/${memberId}/constraints`,{method:'PUT',body:JSON.stringify(payload)});
     await refresh();
-    flash('問卷已儲存');
+    flash(sync?'已儲存並同步至你的個人通例':'已儲存（僅套用於本趟旅程）');
+  };
+  const memberSummary=(m:any)=>{
+    const mTrip=trip.constraints?.filter((x:any)=>x.scope==='trip'&&x.member_id===m.id)||[];
+    const mProf=trip.constraints?.filter((x:any)=>x.scope==='profile'&&x.member_id===m.id)||[];
+    const active=mTrip.length?mTrip:mProf;
+    const meta=readConstraintMeta(active);
+    const items=active.filter((x:any)=>x.category!=='metadata'&&x.severity!=='neutral');
+    const hard=items.filter((x:any)=>x.severity==='unacceptable');
+    const soft=items.filter((x:any)=>x.severity==='avoid');
+    return {meta,hard,soft,hasTrip:mTrip.length>0};
   };
   return <div className="questionnaire-wrap">
-    <div className="page-header"><div><div className="eyebrow">問卷設定</div><h1>{t.people}</h1><p>每個分類點選的意思不同，請看分類標題旁的說明。兩個分頁會一起儲存。</p></div><button className="primary" onClick={save}><Save size={17}/>儲存問卷</button></div>
-    <div className="questionnaire-tabs"><button type="button" className={tab==='trip'?'active':''} onClick={()=>openTab('trip')}><HeartHandshake size={16}/>本次旅程</button><button type="button" className={tab==='profile'?'active':''} onClick={()=>openTab('profile')}><Users size={16}/>個人通例</button></div>
-    {tab==='profile'&&<section className="panel questionnaire-panel"><div className="panel-title"><div><span className="section-kicker">長期個人偏好</span><h2>所有旅程都適用的偏好</h2></div><ChevronDown size={19}/></div><div className="range-grid"><Slider label="舒適步行下限" value={pMin} setValue={setPMin}/><Slider label="舒適步行上限" value={pMax} setValue={setPMax}/><Slider label="偶爾可接受上限" value={pOcc} setValue={setPOcc} max={50000}/></div>{['diet','lodging','transport','activity'].map(c=><Group key={c} category={c} values={profileValues} setValues={setProfileValues} custom={profileCustom} setCustom={setProfileCustom}/>)}</section>}
-    {tab==='trip'&&<section className="panel questionnaire-panel trip-questionnaire"><div className="panel-title"><div><span className="section-kicker">本次旅程優先設定</span><h2>本次旅遊問卷</h2></div><HeartHandshake size={20}/></div><p className="form-help">旅程日期範圍由發起人設定，建立後仍可調整。成員直接在日期行事曆點選狀態，不需要輸入日期文字。</p><div className="date-row"><label>旅程開始日<input type="date" value={startDate} onChange={e=>setStartDate(e.target.value)} disabled={!owner}/></label><label>旅程結束日<input type="date" value={endDate} onChange={e=>setEndDate(e.target.value)} disabled={!owner}/></label></div><DateCalendar start={startDate} end={endDate} unavailable={unavailable} maybe={maybe} setDateState={setDateState}/><div className="range-grid"><Slider label="本次舒適步行下限" value={tMin} setValue={setTMin}/><Slider label="本次舒適步行上限" value={tMax} setValue={setTMax}/><Slider label="本次偶爾可接受上限" value={tOcc} setValue={setTOcc} max={50000}/></div><div className="budget-box"><h3>本次旅程共同費用預算（每人）</h3><p>包含：機票、住宿、當地交通、餐費、行程與門票。不含：個人購物、紀念品、個人特殊需求。</p><div className="date-row"><label>最低預算<input type="number" value={budgetMin} onChange={e=>setBudgetMin(e.target.value)} placeholder="NT$"/></label><label>最高預算<input type="number" value={budgetMax} onChange={e=>setBudgetMax(e.target.value)} placeholder="NT$"/></label></div></div><Group category="diet" values={tripValues} setValues={setTripValues} custom={tripCustom} setCustom={setTripCustom}/><GoalGroup values={tripValues} setValues={setTripValues} custom={tripCustom} setCustom={setTripCustom}/>{['lodging','transport','activity'].map(c=><Group key={c} category={c} values={tripValues} setValues={setTripValues} custom={tripCustom} setCustom={setTripCustom}/>)}</section>}
-    <div className="sticky-save-bar"><span>填寫完成後記得儲存（兩個分頁會一起保存）</span><button type="button" className="primary" onClick={save}><Save size={17}/>儲存問卷</button></div>
+    <div className="page-header"><div><div className="eyebrow">旅程偏好與共識</div><h1>{t.people}</h1><p>已自動帶入你的個人通例；這裡的調整預設僅限本趟旅程，也可選擇同步更新個人通例。</p></div><button className="primary" onClick={()=>save(syncToProfile)}><Save size={17}/>儲存偏好</button></div>
+    <div className="questionnaire-tabs">
+      <button type="button" className={tab==='mine'?'active':''} onClick={()=>setTab('mine')}><HeartHandshake size={16}/>我的本趟偏好</button>
+      <button type="button" className={tab==='companions'?'active':''} onClick={()=>setTab('companions')}><Users size={16}/>旅伴偏好總覽（{trip.members.length} 人）</button>
+    </div>
+    {tab==='mine'&&<section className="panel questionnaire-panel trip-questionnaire">
+      <div className="panel-title"><div><span className="section-kicker">出遊時間與行事曆</span><h2>{dateConfirmed?'已確定出遊時間':'協調出遊時間'}</h2></div><CalendarCheck2 size={20}/></div>
+      {dateConfirmed?<div className="date-confirmed-banner">
+        <div>
+          <strong>已確定時間：{trip.trip.start_date} → {trip.trip.end_date}</strong>
+          <small>日期已定案，不需逐日填寫行事曆；若你完全無法配合這段時間，可在下方選擇是否申請續留群組。</small>
+        </div>
+        {owner&&<button type="button" className="secondary" onClick={()=>confirmDateRange('pending')}>改回日期討論</button>}
+      </div>:<p className="form-help">若家人已在線下或一開始就決定好日期，發起人可直接選好起始日與結束日並按「已確定時間」；若尚未確定，請大家點選下方行事曆找出最多人可同行的日子。</p>}
+      <div className="date-row">
+        <label>旅程開始日<input type="date" value={startDate} onChange={e=>setStartDate(e.target.value)} disabled={!owner}/></label>
+        <label>旅程結束日<input type="date" value={endDate} onChange={e=>setEndDate(e.target.value)} disabled={!owner}/></label>
+        <label>本趟偏好旅遊天數（天）<input type="number" min="1" max="60" value={preferredDays} onChange={e=>setPreferredDays(e.target.value)} placeholder="例如：5"/></label>
+      </div>
+      {owner&&<div className="confirm-date-row">
+        <button type="button" className="primary" onClick={()=>confirmDateRange('confirmed')}><CalendarCheck2 size={16}/>已確定時間（使用此起始日與結束日）</button>
+      </div>}
+      {!dateConfirmed&&<>
+        <DateCalendar start={startDate} end={endDate} unavailable={unavailable} maybe={maybe} setDateState={setDateState}/>
+        {analysis.best_dates?.length>0&&<div className="best-dates-box">
+          <strong>最大多人可同行時間（最多 {analysis.max_available_count} 人可參加）：</strong>
+          <span>{analysis.best_dates.map((d:string)=>d.slice(5).replace('-','/')).join('、')}</span>
+        </div>}
+      </>}
+      <div className="stay-box">
+        <div className="stay-row">
+          <div>
+            <strong>時間完全無法配合嗎？</strong>
+            <small>目前狀態：{myMember?.participation_status==='stay_requested'?'已申請續留群組（等待發起人同意）':myMember?.participation_status==='declined'?'已標記不參加':'正常參與中'}</small>
+          </div>
+          <div className="sticky-actions">
+            {myMember?.participation_status==='active'&&<>
+              <button type="button" className="secondary" onClick={()=>submitStayRequest('request_stay')}>時間無法，但想申請續留群組</button>
+              <button type="button" className="secondary" onClick={()=>submitStayRequest('leave')}>無法參加，退出本趟</button>
+            </>}
+            {myMember?.participation_status!=='active'&&<button type="button" className="secondary" onClick={()=>submitStayRequest('rejoin')}>恢復正常參與</button>}
+          </div>
+        </div>
+        {myMember?.participation_status==='active'&&<input value={stayNote} onChange={e=>setStayNote(e.target.value)} placeholder="選填：想繼續留在群組的原因（例如想看大家照片或等下次）"/>}
+      </div>
+
+      <div className="companion-binding-box">
+        <div className="panel-title"><div><span className="section-kicker">同進退設定</span><h3>必須同行／代管旅伴</h3></div><Link2 size={18}/></div>
+        <p className="form-help">帶小孩、長輩（無帳號代管），或情侶／好友綁定同進退：只要主要照顧者或任一方無法參加，綁定的旅伴也會一併標記無法參加。</p>
+        <div className="companion-forms">
+          <div className="companion-mini-form">
+            <strong>新增代管旅伴（無帳號）</strong>
+            <div className="custom-row">
+              <input value={depName} onChange={e=>setDepName(e.target.value)} placeholder="旅伴稱呼（如：奶奶、弟弟）"/>
+              <input value={depRelation} onChange={e=>setDepRelation(e.target.value)} placeholder="關係（如：長輩、小孩）"/>
+              <button type="button" className="secondary" onClick={addDependent}><UserPlus size={15}/>新增代管</button>
+            </div>
+          </div>
+          {trip.members.filter((m:any)=>m.id!==memberId&&!m.managed_by_member_id).length>0&&<div className="companion-mini-form">
+            <strong>綁定現有旅伴（必須同行）</strong>
+            <div className="custom-row">
+              <select value={linkTarget} onChange={e=>setLinkTarget(e.target.value)}>
+                <option value="">選擇要綁定的旅伴…</option>
+                {trip.members.filter((m:any)=>m.id!==memberId&&!m.managed_by_member_id).map((m:any)=><option key={m.id} value={m.id}>{m.name}</option>)}
+              </select>
+              <input value={linkRelation} onChange={e=>setLinkRelation(e.target.value)} placeholder="關係（如：情侶、好友）"/>
+              <button type="button" className="secondary" onClick={linkCompanion}><Link2 size={15}/>綁定同行</button>
+            </div>
+          </div>}
+        </div>
+        {links.length>0&&<div className="linked-list">
+          {links.map((lk:any)=>{
+            const a=trip.members.find((m:any)=>m.id===lk.member_a_id);
+            const b=trip.members.find((m:any)=>m.id===lk.member_b_id);
+            return <div className="linked-chip" key={lk.id}>
+              <span>{a?.name||'?'} ⇄ {b?.name||'?'}（{lk.relation}）</span>
+              {(owner||lk.member_a_id===memberId||lk.member_b_id===memberId||lk.created_by===memberId)&&<button type="button" className="icon-btn" title="解除綁定" onClick={()=>unlinkCompanion(lk.id)}><Trash2 size={14}/></button>}
+            </div>;
+          })}
+        </div>}
+      </div>
+
+      <div className="range-grid"><Slider label="本次舒適步行下限" value={tMin} setValue={setTMin}/><Slider label="本次舒適步行上限" value={tMax} setValue={setTMax}/><Slider label="本次偶爾可接受上限" value={tOcc} setValue={setTOcc} max={50000}/></div>
+      <div className="budget-box"><h3>本次旅程共同費用預算（每人）</h3><p>包含：機票、住宿、當地交通、餐費、行程與門票。不含：個人購物、紀念品、個人特殊需求。</p><div className="date-row"><label>最低預算<input type="number" value={budgetMin} onChange={e=>setBudgetMin(e.target.value)} placeholder="NT$"/></label><label>最高預算<input type="number" value={budgetMax} onChange={e=>setBudgetMax(e.target.value)} placeholder="NT$"/></label></div></div>
+      <Group category="diet" values={tripValues} setValues={setTripValues} custom={tripCustom} setCustom={setTripCustom}/>
+      <GoalGroup values={tripValues} setValues={setTripValues} custom={tripCustom} setCustom={setTripCustom}/>
+      {['lodging','transport','activity'].map(c=><Group key={c} category={c} values={tripValues} setValues={setTripValues} custom={tripCustom} setCustom={setTripCustom}/>)}
+    </section>}
+    {tab==='companions'&&<section className="panel questionnaire-panel">
+      <div className="panel-title"><div><span className="section-kicker">FAMILY PREFERENCES</span><h2>自己與旅伴的偏好總覽</h2></div><Users size={20}/></div>
+      <div className="companions-grid">
+        {trip.members.map((m:any)=>{const s=memberSummary(m); const effUnavail=analysis.effective_unavailable?.[m.id]||[]; return <article className="companion-card" key={m.id}>
+          <div className="companion-head"><div className="avatar small">{m.name.slice(0,1)}</div><div><strong>{m.name}{m.id===memberId?'（我）':''}</strong><small>{m.role==='owner'?'發起人':m.managed_by_member_id?`代管旅伴（${m.relation_label||'照顧'}）`:'旅伴'} · {m.participation_status==='stay_requested'?'申請續留中':m.participation_status==='declined'?'不參加':s.hasTrip?'已設定本趟偏好':'沿用個人通例'}</small></div></div>
+          {m.participation_status==='stay_requested'&&owner&&<div className="stay-approval">
+            <small>申請續留群組{m.stay_note?`：「${m.stay_note}」`:''}</small>
+            <div className="sticky-actions"><button type="button" className="primary" onClick={()=>decideStay(m.id,true)}>同意續留</button><button type="button" className="secondary" onClick={()=>decideStay(m.id,false)}>不續留</button></div>
+          </div>}
+          <div className="companion-meta">
+            <span>步數：{(s.meta.walking_min??3000).toLocaleString()}–{(s.meta.walking_max??12000).toLocaleString()} 步</span>
+            {s.meta.preferred_days&&<span>偏好天數：{s.meta.preferred_days} 天</span>}
+            {(s.meta.budget_min||s.meta.budget_max)&&<span>預算：{s.meta.budget_min??'?'}–{s.meta.budget_max??'?'} {trip.trip.currency}</span>}
+            {effUnavail.length>0&&<span>無法配合（含同行綁定）：{effUnavail.map((d:string)=>d.slice(5).replace('-','/')).join('、')}</span>}
+          </div>
+          {s.hard.length>0&&<div className="companion-tags"><small>硬限制：</small>{s.hard.map((x:any)=><span className="tag-pill hard" key={x.id}>{x.label}</span>)}</div>}
+          {s.soft.length>0&&<div className="companion-tags"><small>軟條件：</small>{s.soft.map((x:any)=><span className="tag-pill soft" key={x.id}>{x.label}</span>)}</div>}
+          {s.hard.length===0&&s.soft.length===0&&<p className="muted">尚未標註特別的飲食、住宿或活動限制。</p>}
+        </article>})}
+      </div>
+    </section>}
+    {tab==='mine'&&<div className="sticky-save-bar">
+      <label className="sync-toggle"><input type="checkbox" checked={syncToProfile} onChange={e=>setSyncToProfile(e.target.checked)}/><span>同時將飲食／住宿／交通／步數調整同步到我的「個人通例」</span></label>
+      <div className="sticky-actions"><button type="button" className="secondary" onClick={()=>save(false)}><Check size={16}/>僅限本趟</button><button type="button" className="primary" onClick={()=>save(true)}><Save size={17}/>儲存並同步通例</button></div>
+    </div>}
   </div>;
 }

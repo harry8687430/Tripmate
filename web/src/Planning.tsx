@@ -12,8 +12,8 @@ const SCORE:Record<Level,number>={must:3,want:2,ok:1,no:-2};
 const CATEGORIES=['restaurant','attraction','activity','other'];
 
 const text:any={
- zh:{eyebrow:'一起規劃',title:'一起規劃',desc:'AI 先找候選，大家評分，再依地理位置排住宿和行程。',demo:'示範資料：尚未接上 AI 與資料庫，操作不會儲存。',
-  steps:{candidates:'候選',voting:'評分',lodging:'住宿',draft:'草案／修正'},
+ zh:{eyebrow:'靈感與規劃',title:'行程討論',desc:'先把想去的地方或連結丟進來，大家一起篩選、評分、選住宿與排草案；定案後再轉入「確認行程」。',demo:'提醒：此頁整合了「靈感收件匣（已接後端儲存）」與「4 步驟規劃流程（步驟 2–4 目前為介面示範）」。',
+  steps:{candidates:'靈感與候選',voting:'家人評分',lodging:'決定住宿',draft:'草案／修正'},
   cats:{restaurant:'餐廳',attraction:'景點',activity:'活動',other:'其他'},
   levels:{must:'必去',want:'想去',ok:'都可',no:'不想去'},
   search:'AI 搜尋候選',searching:'搜尋中…',source:'來源',verified:'已查證',unverified:'待查證',fits:'適合',conflicts:'注意',remove:'移除',restore:'還原',removed:'已移除',
@@ -22,8 +22,8 @@ const text:any={
   progress:'我的進度',score:'合計',split:'分歧：有人必去、有人不想去',notRated:'尚未評分',sortScore:'依總分',sortMine:'我還沒評的優先',
   later:'這一步會在下一段開發。',lodgingHint:'AI 會依大家評分高的地點，建議住宿區域、各住幾晚與交通理由；訂好後在這裡填入地點與日期。',draftHint:'AI 依住宿與地理位置排出逐日草案（三餐、景點、交通方式與時間、注意事項），大家逐日留言後反覆修正，最後由建立者定稿。',
   mockSearch:'示範：接上 AI 後會在這裡搜尋',empty:'這個分類還沒有候選'},
- en:{eyebrow:'PLANNING',title:'Plan together',desc:'AI finds options, everyone rates them, then lodging and days follow geography.',demo:'Demo data: AI and database are not connected yet; changes are not saved.',
-  steps:{candidates:'Options',voting:'Rate',lodging:'Lodging',draft:'Draft & revise'},
+ en:{eyebrow:'PLAN & IDEAS',title:'Plan & Ideas',desc:'Drop in ideas and links, then filter, rate, pick lodging, and draft before confirming the final itinerary.',demo:'Note: Ideas added here are saved to the trip; steps 2–4 are currently an interactive UI preview.',
+  steps:{candidates:'Ideas & Options',voting:'Rate',lodging:'Lodging',draft:'Draft & revise'},
   cats:{restaurant:'Food',attraction:'Sights',activity:'Activities',other:'Other'},
   levels:{must:'Must',want:'Want',ok:'Either',no:'Skip'},
   search:'Search with AI',searching:'Searching…',source:'Source',verified:'Verified',unverified:'Unverified',fits:'Fits',conflicts:'Watch out',remove:'Remove',restore:'Restore',removed:'Removed',
@@ -45,13 +45,18 @@ const MOCK_CANDIDATES:Candidate[]=[
 // Seed a couple of other members' votes so totals and split warnings are visible in the demo.
 function seedVotes(members:any[],me:string){const others=members.filter(m=>m.id!==me).map(m=>m.id);const v:Record<string,Record<string,Level>>={};const pattern:Level[][]=[['must','no'],['want','want'],['must','ok'],['ok','want'],['no','must'],['want','ok']];MOCK_CANDIDATES.forEach((c,i)=>{v[c.id]={};others.slice(0,2).forEach((id,j)=>{v[c.id][id]=pattern[i][j]})});return v}
 
-export default function Planning({trip,memberId,lang,flash}:any){
+export default function Planning({trip,memberId,lang,refresh,flash}:any){
  const p=text[lang]||text.zh;
  const members=trip.members||[];
  const isOwner=members.find((m:any)=>m.id===memberId)?.role==='owner';
  const [stage,setStage]=useState<Stage>('candidates');
  const [step,setStep]=useState<Stage>('candidates');
+ const savedIdeas:Candidate[]=(trip.ideas||[]).map((i:any)=>({
+  id:'idea-'+i.id,category:'other',name:i.title,area:'',summary:i.notes||'',source_url:i.url||'',
+  origin:'member',verified:false,fits:'',conflicts:'',status:'active'
+ }));
  const [candidates,setCandidates]=useState<Candidate[]>(MOCK_CANDIDATES);
+ const allCandidates=useMemo(()=>[...savedIdeas,...candidates],[trip.ideas,candidates]);
  const [votes,setVotes]=useState(()=>seedVotes(members,memberId));
  const advance=(next:Stage)=>{setStage(next);setStep(next)};
  const reached=STAGES.indexOf(stage);
@@ -59,8 +64,8 @@ export default function Planning({trip,memberId,lang,flash}:any){
   <div className="page-header"><div><div className="eyebrow">{p.eyebrow}</div><h1>{p.title}</h1><p>{p.desc}</p></div></div>
   <div className="plan-demo">{p.demo}</div>
   <div className="plan-steps">{STAGES.map((s,i)=><button key={s} disabled={i>reached} className={(step===s?'active ':'')+(i<reached?'done':'')} onClick={()=>setStep(s)}><b>{i<reached?<CheckCircle2 size={15}/>:i+1}</b>{p.steps[s]}{i>reached&&<Lock size={13}/>}</button>)}</div>
-  {step==='candidates'&&<CandidateStep p={p} candidates={candidates} setCandidates={setCandidates} isOwner={isOwner} locked={reached>0} memberId={memberId} flash={flash} next={()=>advance('voting')}/>}
-  {step==='voting'&&<VotingStep p={p} candidates={candidates.filter(c=>c.status==='active')} members={members} memberId={memberId} votes={votes} setVotes={setVotes} isOwner={isOwner} locked={reached>1} next={()=>advance('lodging')}/>}
+  {step==='candidates'&&<CandidateStep p={p} trip={trip} refresh={refresh} candidates={allCandidates} setCandidates={setCandidates} isOwner={isOwner} locked={reached>0} memberId={memberId} flash={flash} next={()=>advance('voting')}/>}
+  {step==='voting'&&<VotingStep p={p} candidates={allCandidates.filter(c=>c.status==='active')} members={members} memberId={memberId} votes={votes} setVotes={setVotes} isOwner={isOwner} locked={reached>1} next={()=>advance('lodging')}/>}
   {step==='lodging'&&<LaterStep p={p} hint={p.lodgingHint}/>}
   {step==='draft'&&<LaterStep p={p} hint={p.draftHint}/>}
  </>;
@@ -68,11 +73,20 @@ export default function Planning({trip,memberId,lang,flash}:any){
 
 function NextButton({p,isOwner,label,onClick}:any){return <div className="plan-next">{isOwner?<button className="primary" onClick={onClick}>{label}<ChevronRight size={17}/></button>:<span className="muted">{p.ownerOnly}</span>}</div>}
 
-function CandidateStep({p,candidates,setCandidates,isOwner,locked,memberId,flash,next}:any){
- const [cat,setCat]=useState('restaurant');const [name,setName]=useState('');const [area,setArea]=useState('');const [url,setUrl]=useState('');
+function CandidateStep({p,trip,refresh,candidates,setCandidates,isOwner,locked,memberId,flash,next}:any){
+ const [cat,setCat]=useState('other');const [name,setName]=useState('');const [area,setArea]=useState('');const [url,setUrl]=useState('');
  const inCat=candidates.filter((c:Candidate)=>c.category===cat);const active=inCat.filter((c:Candidate)=>c.status==='active');const removed=inCat.filter((c:Candidate)=>c.status==='removed');
- const setStatus=(id:string,status:string)=>setCandidates(candidates.map((c:Candidate)=>c.id===id?{...c,status}:c));
- const add=()=>{const n=name.trim();if(!n)return;setCandidates([...candidates,{id:'m'+Date.now(),category:cat,name:n,area:area.trim(),summary:'',source_url:url.trim(),origin:'member',verified:false,fits:'',conflicts:'',status:'active'}]);setName('');setArea('');setUrl('')};
+ const setStatus=(id:string,status:string)=>setCandidates((prev:Candidate[])=>prev.map((c:Candidate)=>c.id===id?{...c,status}:c));
+ const add=async()=>{
+  const n=name.trim();if(!n)return;
+  try{
+   const r=await fetch(`/api/trips/${trip.trip.id}/ideas`,{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({member_id:memberId,title:n,url:url.trim(),notes:area.trim()})});
+   if(r.ok&&refresh){await refresh();flash('想法已加入行程討論');}
+  }catch{
+   setCandidates((prev:Candidate[])=>[...prev,{id:'m'+Date.now(),category:cat,name:n,area:area.trim(),summary:'',source_url:url.trim(),origin:'member',verified:false,fits:'',conflicts:'',status:'active'}]);
+  }
+  setName('');setArea('');setUrl('');
+ };
  return <>
   <div className="plan-toolbar"><div className="questionnaire-tabs">{CATEGORIES.map(c=><button key={c} type="button" className={cat===c?'active':''} onClick={()=>setCat(c)}>{p.cats[c]}<small>{candidates.filter((x:Candidate)=>x.category===c&&x.status==='active').length}</small></button>)}</div>{isOwner&&!locked&&<button className="secondary" onClick={()=>flash(p.mockSearch)}><Sparkles size={16}/>{p.search}</button>}</div>
   <section className="plan-list">{active.length?active.map((c:Candidate)=><article className="plan-card" key={c.id}>

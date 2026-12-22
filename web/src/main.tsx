@@ -1,17 +1,18 @@
 import React, {useEffect, useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {CalendarDays, Check, ChevronRight, Eye, FileText, Globe2, HeartHandshake, Lightbulb, Lock, LogOut, Moon, Plus, Send, Settings, Sparkles, Sun, Trash2, Unlock, Upload, Users, Wallet} from 'lucide-react';
+import {CalendarDays, Check, ChevronRight, Eye, FileText, Globe2, HeartHandshake, Lightbulb, Lock, LogOut, Moon, Pencil, Plus, Send, Settings, Sparkles, Sun, Trash2, Unlock, Upload, Users, Wallet} from 'lucide-react';
 import './styles.css';
 import './profile.css';
 import './questionnaire.css';
-import People from './People';
+import People, {PersonalProfileFields, buildConstraintRows, customConstraintValues, initialConstraintValues, readConstraintMeta} from './People';
 import Planning from './Planning';
+import Days from './Days';
 
 const api = async (path:string, options:RequestInit={}) => { const r = await fetch('/api'+path, {credentials:'include', headers: {'Content-Type':'application/json', ...(options.headers||{})}, ...options}); if(!r.ok) throw new Error(await r.text()); return r.json(); };
 type TripData = {trip:any; members:any[]; preferences:any[]; ideas:any[]; days:any[]; documents:any[]; budgets:any[]};
 const text = {
-  zh: {brand:'旅伴', tag:'把大家的想法，整理成真的走得完的旅行。', overview:'旅程總覽', people:'家人偏好', planning:'一起規劃', ideas:'靈感收集', days:'確認行程', files:'文件整理', budget:'簡易預算', create:'建立旅程', join:'加入旅程', save:'儲存', generate:'請 AI 整理', add:'新增', invite:'邀請碼', no:'目前還沒有資料', theme:'外觀', language:'語言', light:'淺色', dark:'深色', system:'跟隨系統', googleMockLogin:'登入並開始規劃', logout:'登出', myTrips:'我的旅程', switchTrip:'切換旅程'},
-  en: {brand:'Tripmate', tag:'Turn everyone’s ideas into a trip you can actually enjoy.', overview:'Overview', people:'Preferences', planning:'Plan together', ideas:'Ideas', days:'Itinerary', files:'Documents', budget:'Budget', create:'Create trip', join:'Join trip', save:'Save', generate:'Ask AI to organize', add:'Add', invite:'Invite code', no:'Nothing here yet', theme:'Theme', language:'Language', light:'Light', dark:'Dark', system:'System', googleMockLogin:'Sign in & start planning', logout:'Sign out', myTrips:'My trips', switchTrip:'Switch trip'}
+  zh: {brand:'旅伴', tag:'把大家的想法，整理成真的走得完的旅行。', overview:'旅程總覽', people:'家人偏好', planning:'行程討論', days:'確認行程', files:'文件整理', budget:'費用試算', create:'建立旅程', join:'加入旅程', save:'儲存', generate:'請 AI 整理', add:'新增', invite:'邀請碼', no:'目前還沒有資料', theme:'外觀', language:'語言', light:'淺色', dark:'深色', system:'跟隨系統', googleMockLogin:'登入並開始規劃', logout:'登出', myTrips:'我的旅程', switchTrip:'切換旅程'},
+  en: {brand:'Tripmate', tag:'Turn everyone’s ideas into a trip you can actually enjoy.', overview:'Overview', people:'Preferences', planning:'Plan & Ideas', days:'Itinerary', files:'Documents', budget:'Budget check', create:'Create trip', join:'Join trip', save:'Save', generate:'Ask AI to organize', add:'Add', invite:'Invite code', no:'Nothing here yet', theme:'Theme', language:'Language', light:'Light', dark:'Dark', system:'System', googleMockLogin:'Sign in & start planning', logout:'Sign out', myTrips:'My trips', switchTrip:'Switch trip'}
 };
 
 function App(){
@@ -22,6 +23,7 @@ function App(){
  const [trip,setTrip]=useState<TripData|null>(null);
  const [memberId,setMemberId]=useState(localStorage.memberId||'');
  const [view,setView]=useState('overview'); const [busy,setBusy]=useState(false); const [aiResult,setAiResult]=useState(''); const [notice,setNotice]=useState('');
+ const [showProfile,setShowProfile]=useState(false);
  useEffect(()=>{localStorage.lang=lang; document.documentElement.lang=lang==='zh'?'zh-Hant':'en';},[lang]);
  useEffect(()=>{localStorage.theme=theme; document.documentElement.dataset.theme=theme;},[theme]);
  const flash=(s:string)=>{setNotice(s); setTimeout(()=>setNotice(''),2600)};
@@ -33,12 +35,13 @@ function App(){
  const logout=async()=>{await api('/auth/logout',{method:'POST'}).catch(()=>{});localStorage.removeItem('tripId');localStorage.removeItem('memberId');setTrip(null);setMyTrips([]);setMemberId('');setAuth({checked:true,authenticated:false,user:null});};
  if(!auth.checked) return <div className="welcome"><div className="welcome-panel"><p className="muted">載入中…</p></div></div>;
  if(!auth.authenticated) return <LoginScreen t={t} lang={lang} setLang={setLang} busy={busy} onMockLogin={mockLogin}/>;
- if(!trip) return <Welcome t={t} lang={lang} setLang={setLang} user={auth.user} myTrips={myTrips} onSelectTrip={(tr:any)=>{localStorage.tripId=tr.id;localStorage.memberId=tr.member_id;setMemberId(tr.member_id);refresh(tr.id);}} onCreated={(x:any)=>{localStorage.tripId=x.trip_id;localStorage.memberId=x.member_id;setMemberId(x.member_id);loadTrips();refresh(x.trip_id)}} onLogout={logout} flash={flash}/>;
+ if(auth.user?.onboarding_status==='pending') return <OnboardingScreen user={auth.user} onDone={(u:any)=>{setAuth({...auth,user:u});flash('已準備好開始規劃旅程');}} flash={flash}/>;
+ if(!trip) return <>{showProfile&&<ProfileModal user={auth.user} onUpdated={(u:any)=>{setAuth({...auth,user:u});flash('個人資訊與通例已更新');}} onClose={()=>setShowProfile(false)} flash={flash}/>}<Welcome t={t} lang={lang} setLang={setLang} user={auth.user} myTrips={myTrips} onOpenProfile={()=>setShowProfile(true)} onSelectTrip={(tr:any)=>{localStorage.tripId=tr.id;localStorage.memberId=tr.member_id;setMemberId(tr.member_id);refresh(tr.id);}} onCreated={(x:any)=>{localStorage.tripId=x.trip_id;localStorage.memberId=x.member_id;setMemberId(x.member_id);loadTrips();refresh(x.trip_id)}} onLogout={logout} flash={flash}/></>;
  const currentMember=trip.members.find(m=>m.id===memberId)||trip.members.find(m=>m.user_id===auth.user?.id);
  const activeMemberId=currentMember?.id||memberId;
- const nav=[['overview',HeartHandshake,t.overview],['people',Users,t.people],['planning',Sparkles,t.planning],['ideas',Lightbulb,t.ideas],['days',CalendarDays,t.days],['files',FileText,t.files],['budget',Wallet,t.budget]] as any[];
- return <div className="app"><header className="topbar"><div className="brand"><div className="brandmark">旅</div><div><strong>{t.brand}</strong><span>{trip.trip.destination}</span></div></div><div className="top-actions"><button className="icon-btn" title={t.language} onClick={()=>setLang(lang==='zh'?'en':'zh')}><Globe2 size={18}/><small>{lang==='zh'?'EN':'中'}</small></button><button className="icon-btn" title={t.theme} onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?<Moon size={18}/>:<Sun size={18}/>}<small>{theme==='dark'?t.dark:t.light}</small></button><button className="avatar" title={auth.user?.email||''}>{currentMember?.name?.slice(0,1)||auth.user?.name?.slice(0,1)||'我'}</button><button className="icon-btn" title={t.logout} onClick={logout}><LogOut size={17}/><small>{t.logout}</small></button></div></header>
- <div className="layout"><aside className="sidebar"><div className="trip-card"><div className="trip-icon">✦</div><div><strong>{trip.trip.name}</strong><span>{trip.trip.start_date||'日期待定'} {trip.trip.end_date&&`→ ${trip.trip.end_date}`}</span></div></div><nav>{nav.map(([id,Icon,label])=><button className={view===id?'active':''} onClick={()=>setView(id)} key={id}><Icon size={18}/>{label}{id==='ideas'&&trip.ideas.length?<b>{trip.ideas.length}</b>:null}</button>)}</nav><div className="sidebar-bottom"><button onClick={()=>{navigator.clipboard?.writeText(trip.trip.invite_code);flash(`${t.invite} ${trip.trip.invite_code}`)}}><Users size={17}/>{t.invite}<code>{trip.trip.invite_code}</code></button><button onClick={()=>{localStorage.removeItem('tripId');localStorage.removeItem('memberId');setTrip(null);loadTrips();}}><Settings size={17}/>{t.switchTrip}</button></div></aside><main className="content">{notice&&<div className="toast"><Check size={16}/>{notice}</div>}{view==='overview'&&<Overview trip={trip} t={t} setView={setView} aiResult={aiResult} busy={busy} generate={async()=>{setBusy(true);try{const r=await api(`/trips/${trip.trip.id}/ai/plan`,{method:'POST'});setAiResult(r.result);if(r.provider==='unavailable'){flash('目前無法連線到 AI 服務，暫時無法自動整理');}else if(r.provider==='guide'){flash('先新增幾個想去的地方再來整理');}else{flash('已完成行程整理');}}catch{flash('目前無法連線到 AI 服務，暫時無法自動整理');}finally{setBusy(false)}}}/>} {view==='people'&&<People trip={trip} t={t} memberId={activeMemberId} refresh={refresh} flash={flash}/>} {view==='planning'&&<Planning trip={trip} memberId={activeMemberId} lang={lang} flash={flash}/>} {view==='ideas'&&<Ideas trip={trip} t={t} memberId={activeMemberId} refresh={refresh} flash={flash}/>} {view==='days'&&<Days trip={trip} t={t} refresh={refresh} flash={flash}/>} {view==='files'&&<Files trip={trip} t={t} memberId={activeMemberId} isOwner={currentMember?.role==='owner'} refresh={refresh} flash={flash}/>} {view==='budget'&&<Budget trip={trip} t={t} refresh={refresh} flash={flash}/>}</main></div></div>
+ const nav=[['overview',HeartHandshake,t.overview],['people',Users,t.people],['planning',Sparkles,t.planning],['days',CalendarDays,t.days],['files',FileText,t.files],['budget',Wallet,t.budget]] as any[];
+ return <div className="app">{showProfile&&<ProfileModal user={auth.user} onUpdated={(u:any)=>{setAuth({...auth,user:u});flash('個人資訊與通例已更新');}} onClose={()=>setShowProfile(false)} flash={flash}/>}<header className="topbar"><div className="brand"><div className="brandmark">旅</div><div><strong>{t.brand}</strong><span>{trip.trip.destination}</span></div></div><div className="top-actions"><button className="icon-btn" title={t.language} onClick={()=>setLang(lang==='zh'?'en':'zh')}><Globe2 size={18}/><small>{lang==='zh'?'EN':'中'}</small></button><button className="icon-btn" title={t.theme} onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?<Moon size={18}/>:<Sun size={18}/>}<small>{theme==='dark'?t.dark:t.light}</small></button><button className="avatar" title="編輯個人資訊與旅遊通例" onClick={()=>setShowProfile(true)}>{currentMember?.name?.slice(0,1)||auth.user?.name?.slice(0,1)||'我'}</button><button className="icon-btn" title={t.logout} onClick={logout}><LogOut size={17}/><small>{t.logout}</small></button></div></header>
+ <div className="layout"><aside className="sidebar"><div className="trip-card"><div className="trip-icon">✦</div><div><strong>{trip.trip.name}</strong><span>{trip.trip.start_date||'日期待定'} {trip.trip.end_date&&`→ ${trip.trip.end_date}`}</span></div></div><nav>{nav.map(([id,Icon,label])=><button className={view===id?'active':''} onClick={()=>setView(id)} key={id}><Icon size={18}/>{label}{id==='planning'&&trip.ideas.length?<b>{trip.ideas.length}</b>:null}</button>)}</nav><div className="sidebar-bottom"><button onClick={()=>{navigator.clipboard?.writeText(trip.trip.invite_code);flash(`${t.invite} ${trip.trip.invite_code}`)}}><Users size={17}/>{t.invite}<code>{trip.trip.invite_code}</code></button><button onClick={()=>{localStorage.removeItem('tripId');localStorage.removeItem('memberId');setTrip(null);loadTrips();}}><Settings size={17}/>{t.switchTrip}</button></div></aside><main className="content">{notice&&<div className="toast"><Check size={16}/>{notice}</div>}{view==='overview'&&<Overview trip={trip} t={t} setView={setView} aiResult={aiResult} busy={busy} generate={async()=>{setBusy(true);try{const r=await api(`/trips/${trip.trip.id}/ai/plan`,{method:'POST'});setAiResult(r.result);if(r.provider==='unavailable'){flash('目前無法連線到 AI 服務，暫時無法自動整理');}else if(r.provider==='guide'){flash('先新增幾個想去的地方再來整理');}else{flash('已完成行程整理');}}catch{flash('目前無法連線到 AI 服務，暫時無法自動整理');}finally{setBusy(false)}}}/>} {view==='people'&&<People trip={trip} t={t} memberId={activeMemberId} refresh={refresh} flash={flash}/>} {view==='planning'&&<Planning trip={trip} memberId={activeMemberId} lang={lang} refresh={refresh} flash={flash}/>} {view==='days'&&<Days trip={trip} t={t} refresh={refresh} flash={flash}/>} {view==='files'&&<Files trip={trip} t={t} memberId={activeMemberId} isOwner={currentMember?.role==='owner'} refresh={refresh} flash={flash}/>} {view==='budget'&&<Budget trip={trip} t={t} refresh={refresh} flash={flash}/>}</main></div></div>
 }
 
 function LoginScreen({t,lang,setLang,busy,onMockLogin}:any){
@@ -62,7 +65,75 @@ function LoginScreen({t,lang,setLang,busy,onMockLogin}:any){
   </div></div>;
 }
 
-function Welcome({t,lang,setLang,user,myTrips,onSelectTrip,onCreated,onLogout,flash}:any){
+function OnboardingScreen({user,onDone,flash}:any){
+  const [fillNow,setFillNow]=useState(false);
+  const [values,setValues]=useState<any>({});
+  const [custom,setCustom]=useState<any>({});
+  const [wMin,setWMin]=useState(3000);
+  const [wMax,setWMax]=useState(12000);
+  const [wOcc,setWOcc]=useState(20000);
+  const [saving,setSaving]=useState(false);
+  const skip=async()=>{setSaving(true);try{const r=await api('/me/onboarding-skip',{method:'POST'});onDone(r.user);}catch{flash('操作失敗');}finally{setSaving(false);}};
+  const saveProfile=async()=>{setSaving(true);try{const r=await api('/me/profile',{method:'PUT',body:JSON.stringify({constraints:buildConstraintRows(values,custom),walking_min:wMin,walking_max:wMax,walking_occasional_max:wOcc})});onDone(r.user);}catch{flash('儲存失敗');}finally{setSaving(false);}};
+  return <div className="welcome"><div className={fillNow?'welcome-panel wide':'welcome-panel'}>
+    <div className="brand large"><div className="brandmark">旅</div><div><strong>旅伴</strong><span>Hi, {user?.name}</span></div></div>
+    <h1>先設定你平常的旅遊偏好嗎？</h1>
+    <p className="muted">設定一次「個人通例」後，未來每次建立或加入旅程都會自動帶入（例如飲食禁忌、每天步行量、住宿交通習慣），到時只需微調即可。</p>
+    {!fillNow?<div className="onboarding-actions">
+      <button className="primary full" disabled={saving} onClick={()=>setFillNow(true)}><HeartHandshake size={18}/>現在填寫個人通例</button>
+      <button className="secondary full" disabled={saving} onClick={skip}>先不填寫，直接進入旅程</button>
+      <small className="muted">之後隨時可點擊右上角頭像編輯個人資訊與通例。</small>
+    </div>:<>
+      <PersonalProfileFields values={values} setValues={setValues} custom={custom} setCustom={setCustom} wMin={wMin} setWMin={setWMin} wMax={wMax} setWMax={setWMax} wOcc={wOcc} setWOcc={setWOcc}/>
+      <div className="onboarding-actions row">
+        <button className="secondary" disabled={saving} onClick={skip}>先略過</button>
+        <button className="primary" disabled={saving} onClick={saveProfile}><Check size={17}/>儲存個人通例並開始</button>
+      </div>
+    </>}
+  </div></div>;
+}
+
+function ProfileModal({user,onUpdated,onClose,flash}:any){
+  const [name,setName]=useState(user?.name||'');
+  const [values,setValues]=useState<any>({});
+  const [custom,setCustom]=useState<any>({});
+  const [wMin,setWMin]=useState(3000);
+  const [wMax,setWMax]=useState(12000);
+  const [wOcc,setWOcc]=useState(20000);
+  const [loaded,setLoaded]=useState(false);
+  const [saving,setSaving]=useState(false);
+  useEffect(()=>{
+    api('/me/profile').then((d:any)=>{
+      const rows=d.constraints||[];
+      const meta=readConstraintMeta(rows);
+      setValues(initialConstraintValues(rows));
+      setCustom(customConstraintValues(rows));
+      if(meta.walking_min!=null)setWMin(meta.walking_min);
+      if(meta.walking_max!=null)setWMax(meta.walking_max);
+      if(meta.walking_occasional_max!=null)setWOcc(meta.walking_occasional_max);
+      setLoaded(true);
+    }).catch(()=>setLoaded(true));
+  },[]);
+  const save=async()=>{
+    setSaving(true);
+    try{
+      if(name.trim()&&name.trim()!==user?.name){
+        await api('/me',{method:'PATCH',body:JSON.stringify({name:name.trim()})});
+      }
+      const r=await api('/me/profile',{method:'PUT',body:JSON.stringify({constraints:buildConstraintRows(values,custom),walking_min:wMin,walking_max:wMax,walking_occasional_max:wOcc})});
+      onUpdated(r.user);
+      onClose();
+    }catch{flash('儲存個人通例失敗');}finally{setSaving(false);}
+  };
+  return <div className="modal-backdrop"><div className="modal-card modal-wide">
+    <div className="modal-head"><div><h3>個人資訊與旅遊通例</h3><p className="muted">這裡的設定會自動帶入你之後建立或加入的每一趟旅程。</p></div><button className="icon-btn" onClick={onClose}>✕</button></div>
+    <label>我的顯示名稱<input value={name} onChange={e=>setName(e.target.value)} placeholder="讓家人認得你"/></label>
+    {loaded?<PersonalProfileFields values={values} setValues={setValues} custom={custom} setCustom={setCustom} wMin={wMin} setWMin={setWMin} wMax={wMax} setWMax={setWMax} wOcc={wOcc} setWOcc={setWOcc}/>:<p className="muted">載入個人通例中…</p>}
+    <div className="modal-actions"><button className="secondary" onClick={onClose}>取消</button><button className="primary" disabled={saving} onClick={save}><Check size={16}/>儲存個人資訊與通例</button></div>
+  </div></div>;
+}
+
+function Welcome({t,lang,setLang,user,myTrips,onOpenProfile,onSelectTrip,onCreated,onLogout,flash}:any){
   const hasDefaultTrip=myTrips?.some((tr:any)=>tr.name==='廣島家族旅行');
   const [mode,setMode]=useState('create');
   const [name,setName]=useState(hasDefaultTrip?'':'廣島家族旅行');
@@ -71,30 +142,23 @@ function Welcome({t,lang,setLang,user,myTrips,onSelectTrip,onCreated,onLogout,fl
   const [destination,setDestination]=useState(hasDefaultTrip?'':'廣島 Hiroshima');
   const [startDate,setStartDate]=useState('');
   const [endDate,setEndDate]=useState('');
+  const [dateConfirmed,setDateConfirmed]=useState(false);
   useEffect(()=>{
     if(myTrips?.some((tr:any)=>tr.name==='廣島家族旅行')){
       setName(prev=>prev==='廣島家族旅行'?'':prev);
       setDestination(prev=>prev==='廣島 Hiroshima'?'':prev);
     }
   },[myTrips]);
-  const submit=async()=>{try{const r=mode==='create'?await api('/trips',{method:'POST',body:JSON.stringify({name,destination,start_date:startDate,end_date:endDate,member_name:person})}):await api('/join',{method:'POST',body:JSON.stringify({invite_code:code,member_name:person})});onCreated(r)}catch(e){flash('請檢查資料或邀請碼')}};
-  return <div className="welcome"><div className="welcome-panel"><div className="brand large"><div className="brandmark">旅</div><div><strong>{t.brand}</strong><span>{user?.name}</span></div></div><h1>{t.tag}</h1>{myTrips?.length>0&&<div className="my-trips-box"><div className="eyebrow">{t.myTrips}</div>{myTrips.map((tr:any)=><button key={tr.id} className="trip-pick-btn" onClick={()=>onSelectTrip(tr)}><div><strong>{tr.name}</strong><small>{tr.destination} · {tr.role==='owner'?'發起人':'家人'}</small></div><ChevronRight size={17}/></button>)}</div>}<div className="mode-tabs"><button className={mode==='create'?'selected':''} onClick={()=>setMode('create')}>{t.create}</button><button className={mode==='join'?'selected':''} onClick={()=>setMode('join')}>{t.join}</button></div>{mode==='create'?<><label>旅程名稱<input value={name} onChange={e=>setName(e.target.value)} placeholder="例如：廣島家族旅行"/></label><label>目的地<input value={destination} onChange={e=>setDestination(e.target.value)} placeholder="例如：廣島 Hiroshima"/></label><div className="date-row"><label>旅程開始日<input type="date" value={startDate} onChange={e=>setStartDate(e.target.value)}/></label><label>旅程結束日<input type="date" value={endDate} onChange={e=>setEndDate(e.target.value)}/></label></div></>:<label>{t.invite}<input value={code} onChange={e=>setCode(e.target.value)} placeholder="例如 ABC123"/></label>}<label>在旅程中的稱呼<input value={person} onChange={e=>setPerson(e.target.value)} placeholder="讓家人知道是誰"/></label><button className="primary full" onClick={submit}><HeartHandshake size={18}/>{mode==='create'?t.create:t.join}<ChevronRight size={18}/></button><div className="welcome-foot"><button className="text-btn" onClick={()=>setLang(lang==='zh'?'en':'zh')}><Globe2 size={15}/> {lang==='zh'?'English':'繁體中文'}</button><button className="text-btn" onClick={onLogout}><LogOut size={15}/> {t.logout}</button></div></div></div>;
+  const submit=async()=>{try{const r=mode==='create'?await api('/trips',{method:'POST',body:JSON.stringify({name,destination,start_date:startDate,end_date:endDate,date_status:dateConfirmed?'confirmed':'pending',member_name:person})}):await api('/join',{method:'POST',body:JSON.stringify({invite_code:code,member_name:person})});onCreated(r)}catch(e){flash('請檢查資料或邀請碼')}};
+  return <div className="welcome"><div className="welcome-panel"><div className="welcome-top-row"><div className="brand large"><div className="brandmark">旅</div><div><strong>{t.brand}</strong><span>{user?.name}</span></div></div><button className="avatar" title="編輯個人資訊與旅遊通例" onClick={onOpenProfile}>{user?.name?.slice(0,1)||'我'}</button></div><h1>{t.tag}</h1>{myTrips?.length>0&&<div className="my-trips-box"><div className="eyebrow">{t.myTrips}</div>{myTrips.map((tr:any)=><button key={tr.id} className="trip-pick-btn" onClick={()=>onSelectTrip(tr)}><div><strong>{tr.name}</strong><small>{tr.destination} · {tr.role==='owner'?'發起人':'家人'}</small></div><ChevronRight size={17}/></button>)}</div>}<div className="mode-tabs"><button className={mode==='create'?'selected':''} onClick={()=>setMode('create')}>{t.create}</button><button className={mode==='join'?'selected':''} onClick={()=>setMode('join')}>{t.join}</button></div>{mode==='create'?<><label>旅程名稱<input value={name} onChange={e=>setName(e.target.value)} placeholder="例如：廣島家族旅行"/></label><label>目的地<input value={destination} onChange={e=>setDestination(e.target.value)} placeholder="例如：廣島 Hiroshima"/></label><div className="date-row"><label>旅程開始日<input type="date" value={startDate} onChange={e=>setStartDate(e.target.value)}/></label><label>旅程結束日<input type="date" value={endDate} onChange={e=>setEndDate(e.target.value)}/></label></div>{startDate&&endDate&&<label className="sync-toggle"><input type="checkbox" checked={dateConfirmed} onChange={e=>setDateConfirmed(e.target.checked)}/><span>已確定出遊日期（成員不需再填寫日期行事曆）</span></label>}</>:<label>{t.invite}<input value={code} onChange={e=>setCode(e.target.value)} placeholder="例如 ABC123"/></label>}<label>在旅程中的稱呼<input value={person} onChange={e=>setPerson(e.target.value)} placeholder="讓家人知道是誰"/></label><button className="primary full" onClick={submit}><HeartHandshake size={18}/>{mode==='create'?t.create:t.join}<ChevronRight size={18}/></button><div className="welcome-foot"><button className="text-btn" onClick={()=>setLang(lang==='zh'?'en':'zh')}><Globe2 size={15}/> {lang==='zh'?'English':'繁體中文'}</button><button className="text-btn" onClick={onOpenProfile}>個人通例</button><button className="text-btn" onClick={onLogout}><LogOut size={15}/> {t.logout}</button></div></div></div>;
 }
 
 function Header({eyebrow,title,desc,action}:any){return <div className="page-header"><div>{eyebrow&&<div className="eyebrow">{eyebrow}</div>}<h1>{title}</h1>{desc&&<p>{desc}</p>}</div>{action}</div>}
 function Stat({label,value,icon:Icon}:any){return <div className="stat"><Icon size={18}/><span>{label}<strong>{value}</strong></span></div>}
-function Overview({trip,t,setView,aiResult,busy,generate}:any){return <><Header eyebrow="旅程總覽" title={trip.trip.name} desc={`${trip.trip.destination} · ${trip.trip.start_date||'日期待定'}${trip.trip.end_date?` 至 ${trip.trip.end_date}`:''}`} action={<button className="primary" onClick={generate} disabled={busy}><Sparkles size={17}/>{busy?'整理中…':t.generate}</button>}/><div className="stats"><Stat label="成員" value={trip.members.length} icon={Users}/><Stat label="想法" value={trip.ideas.length} icon={Lightbulb}/><Stat label="行程日" value={trip.days.length} icon={CalendarDays}/><Stat label="預算項目" value={trip.budgets.length} icon={Wallet}/></div><div className="grid-two"><section className="panel hero-panel"><div className="panel-title"><div><span className="section-kicker">共識工作區</span><h2>先把每個人的想法放進來</h2></div><HeartHandshake size={23}/></div><p>不用一次決定完整行程。先填偏好、貼上看到的景點，再讓 AI 幫忙整理相同點與需要討論的地方。</p><div className="quick-actions"><button onClick={()=>setView('people')}><Users size={18}/><span>填寫家人偏好<small>步行量、預算、日期</small></span><ChevronRight size={17}/></button><button onClick={()=>setView('ideas')}><Lightbulb size={18}/><span>加入旅遊想法<small>貼上連結或一句話</small></span><ChevronRight size={17}/></button></div></section><section className="panel ai-panel"><div className="panel-title"><div><span className="section-kicker">行程小幫手</span><h2>最新整理</h2></div><Sparkles size={22}/></div>{aiResult?<div className="ai-result">{aiResult}</div>:<div className="empty"><Sparkles size={25}/><p>收集一些偏好與想法後，AI 會在這裡整理共識、衝突與行程草案。</p><button className="secondary" onClick={generate}><Sparkles size={16}/>開始整理</button></div>}</section></div><section className="panel next-panel"><div><span className="section-kicker">下一步</span><h2>讓這趟旅行逐漸成形</h2></div><div className="progress"><span style={{width:`${Math.min(100,20+trip.members.length*10+trip.ideas.length*8)}%`}}/></div><p>{trip.ideas.length?`已收集 ${trip.ideas.length} 個想法，繼續邀請家人補上偏好。`:'先邀請家人加入，讓每個人的聲音都有位置。'}</p></section></>}
-
-function Ideas({trip,t,memberId,refresh,flash}:any){
-  const [title,setTitle]=useState('');const [url,setUrl]=useState('');const [notes,setNotes]=useState('');
-  const add=async()=>{if(!title)return;await api(`/trips/${trip.trip.id}/ideas`,{method:'POST',body:JSON.stringify({member_id:memberId,title,url,notes})});setTitle('');setUrl('');setNotes('');await refresh();flash('想法已加入')};
-  return <><Header eyebrow="共同靈感箱" title={t.ideas} desc="看到什麼都可以先丟進來，晚點再一起決定。"/><div className="idea-layout"><section className="panel form-panel"><div className="panel-title"><h2>加入一個想法</h2><Lightbulb size={20}/></div><label>想去／想做什麼<input value={title} onChange={e=>setTitle(e.target.value)} placeholder="例如：宮島看夕陽、住車站附近"/></label><label>參考連結 <span className="optional">選填</span><input value={url} onChange={e=>setUrl(e.target.value)} placeholder="貼上 Google Maps、住宿或文章連結"/></label><label>補充一下<textarea value={notes} onChange={e=>setNotes(e.target.value)} placeholder="為什麼想去？有什麼需要注意？"/></label><button className="primary full" onClick={add}><Send size={16}/>加入共同清單</button></section><section className="idea-list">{trip.ideas.length?trip.ideas.map((i:any)=><article className="idea-item" key={i.id}><div className="idea-dot"><Lightbulb size={16}/></div><div><h3>{i.title}</h3><p>{i.notes||'還沒有補充說明。'}</p>{i.url&&<a href={i.url} target="_blank">開啟參考連結 <ChevronRight size={14}/></a>}<small>{trip.members.find((m:any)=>m.id===i.member_id)?.name||'家人'} · 待討論</small></div><button className="vote"><HeartHandshake size={16}/></button></article>):<div className="empty large-empty"><Lightbulb size={28}/><p>把想去的餐廳或景點連結丟進來，之後再一起討論。</p></div>}</section></div></>;
-}
-
-function Days({trip,t,refresh,flash}:any){
-  const [date,setDate]=useState('');const [title,setTitle]=useState('');const [items,setItems]=useState('');
-  const add=async()=>{if(!date||!title)return;await api(`/trips/${trip.trip.id}/days`,{method:'POST',body:JSON.stringify({day_date:date,title,items:items.split('\n').filter(Boolean)})});setDate('');setTitle('');setItems('');await refresh();flash('行程日已加入')};
-  return <><Header eyebrow="已確認行程" title={t.days} desc="確認過的內容放在這裡，旅途中可以直接打開查看。"/><div className="days-layout"><section className="panel form-panel"><div className="panel-title"><h2>新增一天</h2><CalendarDays size={20}/></div><label>日期<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label><label>標題<input value={title} onChange={e=>setTitle(e.target.value)} placeholder="例如：宮島與海邊散步"/></label><label>安排內容 <span className="optional">每行一個項目</span><textarea value={items} onChange={e=>setItems(e.target.value)} placeholder={"搭船到宮島\n嚴島神社\n午餐：牡蠣料理"}/></label><button className="primary full" onClick={add}><Check size={16}/>加入行程</button></section><section className="timeline">{trip.days.length?trip.days.map((d:any)=><article className="day-card" key={d.id}><div className="day-date"><strong>{d.day_date.slice(5).replace('-',' / ')}</strong><span>{d.day_date.slice(0,4)}</span></div><div><h2>{d.title}</h2>{d.items.map((x:string)=><div className="day-item" key={x}><Check size={15}/>{x}</div>)}</div></article>):<div className="empty large-empty"><CalendarDays size={28}/><p>把已經確定的每日行程加進來，旅途中就能隨時打開查看。</p></div>}</section></div></>;
+function Overview({trip,t,setView,aiResult,busy,generate}:any){
+  const pendingStay=trip.members.filter((m:any)=>m.participation_status==='stay_requested').length;
+  const dateLabel=trip.trip.date_status==='confirmed'?'已確定日期':'日期討論中';
+  return <><Header eyebrow="旅程總覽" title={trip.trip.name} desc={`${trip.trip.destination} · ${trip.trip.start_date||'日期待定'}${trip.trip.end_date?` 至 ${trip.trip.end_date}`:''}（${dateLabel}）`} action={<button className="primary" onClick={generate} disabled={busy}><Sparkles size={17}/>{busy?'整理中…':t.generate}</button>}/><div className="stats"><Stat label="成員" value={trip.members.length} icon={Users}/><Stat label="想法" value={trip.ideas.length} icon={Lightbulb}/><Stat label="行程日" value={trip.days.length} icon={CalendarDays}/><Stat label="預算項目" value={trip.budgets.length} icon={Wallet}/></div>{pendingStay>0&&<div className="best-dates-box" style={{marginBottom:14}}><strong>有 {pendingStay} 位成員因時間無法配合，申請續留群組</strong><button className="text-btn" onClick={()=>setView('people')}>前往審核</button></div>}<div className="grid-two"><section className="panel hero-panel"><div className="panel-title"><div><span className="section-kicker">共識工作區</span><h2>先把每個人的想法放進來</h2></div><HeartHandshake size={23}/></div><p>不用一次決定完整行程。先填偏好、貼上看到的景點，再讓 AI 幫忙整理相同點與需要討論的地方。</p><div className="quick-actions"><button onClick={()=>setView('people')}><Users size={18}/><span>填寫家人偏好<small>步行量、預算、日期</small></span><ChevronRight size={17}/></button><button onClick={()=>setView('planning')}><Lightbulb size={18}/><span>加入旅遊想法與討論<small>貼上連結、評分或排草案</small></span><ChevronRight size={17}/></button></div></section><section className="panel ai-panel"><div className="panel-title"><div><span className="section-kicker">行程小幫手</span><h2>最新整理</h2></div><Sparkles size={22}/></div>{aiResult?<div className="ai-result">{aiResult}</div>:<div className="empty"><Sparkles size={25}/><p>收集一些偏好與想法後，AI 會在這裡整理共識、衝突與行程草案。</p><button className="secondary" onClick={generate}><Sparkles size={16}/>開始整理</button></div>}</section></div><section className="panel next-panel"><div><span className="section-kicker">下一步</span><h2>讓這趟旅行逐漸成形</h2></div><div className="progress"><span style={{width:`${Math.min(100,20+trip.members.length*10+trip.ideas.length*8)}%`}}/></div><p>{trip.ideas.length?`已收集 ${trip.ideas.length} 個想法，繼續邀請家人補上偏好。`:'先邀請家人加入，讓每個人的聲音都有位置。'}</p></section></>;
 }
 
 function Files({trip,t,memberId,isOwner,refresh,flash}:any){
@@ -149,10 +213,63 @@ function Files({trip,t,memberId,isOwner,refresh,flash}:any){
 }
 
 function Budget({trip,t,refresh,flash}:any){
-  const [label,setLabel]=useState('');const [amount,setAmount]=useState('');
-  const add=async()=>{if(!label||!amount)return;await api(`/trips/${trip.trip.id}/budgets`,{method:'POST',body:JSON.stringify({label,amount:Number(amount),currency:trip.trip.currency})});setLabel('');setAmount('');await refresh();flash('預算已加入')};
-  const total=trip.budgets.reduce((s:number,b:any)=>s+Number(b.amount),0);
-  return <><Header eyebrow="預算估計" title={t.budget} desc="先掌握大方向，實際花費可以之後再補。"/><div className="budget-layout"><section className="panel total-panel"><span>目前預估總額</span><strong>{trip.trip.currency==='TWD'?'NT$':'¥'} {total.toLocaleString()}</strong><small>尚未包含未填寫的項目</small></section><section className="panel form-panel"><div className="panel-title"><h2>新增預算項目</h2><Wallet size={20}/></div><label>項目<input value={label} onChange={e=>setLabel(e.target.value)} placeholder="例如：住宿、交通、餐費"/></label><label>金額<input type="number" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="預估金額"/></label><button className="primary full" onClick={add}><Plus size={16}/>加入預算</button></section><section className="panel budget-list">{trip.budgets.length?trip.budgets.map((b:any)=><div className="budget-row" key={b.id}><span>{b.label}</span><strong>{b.currency} {Number(b.amount).toLocaleString()}</strong></div>):<div className="empty large-empty"><Wallet size={28}/><p>先記下機票、住宿或交通的大概預算，之後再慢慢補齊。</p></div>}</section></div></>;
+  const activeMembers=trip.members.filter((m:any)=>m.participation_status!=='declined');
+  const [splitCount,setSplitCount]=useState<number>(Math.max(1,activeMembers.length));
+  const [label,setLabel]=useState('');
+  const [amount,setAmount]=useState('');
+  const baseCurrency=trip.trip.currency||'TWD';
+  const [currency,setCurrency]=useState(baseCurrency);
+  const add=async()=>{if(!label||!amount)return;await api(`/trips/${trip.trip.id}/budgets`,{method:'POST',body:JSON.stringify({label,amount:Number(amount),currency})});setLabel('');setAmount('');await refresh();flash('費用項目已加入')};
+  const primaryItems=trip.budgets.filter((b:any)=>(b.currency||baseCurrency)===baseCurrency);
+  const otherItems=trip.budgets.filter((b:any)=>(b.currency||baseCurrency)!==baseCurrency);
+  const total=primaryItems.reduce((s:number,b:any)=>s+Number(b.amount),0);
+  const perPerson=Math.round(total/Math.max(1,splitCount));
+  const symbol=baseCurrency==='TWD'?'NT$':baseCurrency==='JPY'?'¥':baseCurrency+' ';
+  const memberBudgets=activeMembers.map((m:any)=>{
+    const rows=trip.constraints?.filter((x:any)=>x.scope==='trip'&&x.member_id===m.id&&x.category==='metadata')||[];
+    const meta=readConstraintMeta(rows);
+    const max=Number(meta.budget_max)||0;
+    return {id:m.id,name:m.name,max,over:max>0&&perPerson>max,diff:max>0?perPerson-max:0};
+  }).filter((x:any)=>x.max>0);
+  return <>
+    <Header eyebrow="費用試算與超支提醒" title={t.budget} desc={`基準幣別：${baseCurrency}。加總共同費用並除以參與人數，即時對照每位家人的預算上限。`}/>
+    <div className="budget-layout">
+      <section className="panel total-panel">
+        <span>預估共同總額（{baseCurrency}）</span>
+        <strong>{symbol}{total.toLocaleString()}</strong>
+        <div className="split-control">
+          <span>分攤人數（自動帶入 {activeMembers.length} 人）</span>
+          <div className="split-stepper">
+            <button type="button" className="secondary" onClick={()=>setSplitCount(Math.max(1,splitCount-1))}>-</button>
+            <input type="number" min="1" max="50" value={splitCount} onChange={e=>setSplitCount(Math.max(1,Number(e.target.value)||1))}/>
+            <button type="button" className="secondary" onClick={()=>setSplitCount(splitCount+1)}>+</button>
+          </div>
+        </div>
+        <div className="per-person-box"><span>每人平均預估</span><strong>{symbol}{perPerson.toLocaleString()}</strong></div>
+        {otherItems.length>0&&<small>另有 {otherItems.length} 筆外幣項目（暫不跨幣別換算，未來支援匯率時將自動折算為 {baseCurrency}）。</small>}
+      </section>
+      <section className="panel form-panel">
+        <div className="panel-title"><h2>新增費用項目</h2><Wallet size={20}/></div>
+        <label>項目<input value={label} onChange={e=>setLabel(e.target.value)} placeholder="例如：機票、住宿、交通、餐費"/></label>
+        <div className="date-row">
+          <label>金額<input type="number" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="預估總金額"/></label>
+          <label>幣別<select value={currency} onChange={e=>setCurrency(e.target.value)}><option value="TWD">TWD</option><option value="JPY">JPY</option><option value="USD">USD</option><option value="EUR">EUR</option></select></label>
+        </div>
+        <button className="primary full" onClick={add}><Plus size={16}/>加入試算</button>
+      </section>
+      <section className="panel budget-list">
+        <div className="panel-title"><h3>超支提醒（對照家人預算上限）</h3></div>
+        {memberBudgets.length?memberBudgets.map((mb:any)=>(
+          <div className={mb.over?'overspend-row over':'overspend-row ok'} key={mb.id}>
+            <span>{mb.name}（上限 {symbol}{mb.max.toLocaleString()}）</span>
+            <strong>{mb.over?`超出 ${symbol}${mb.diff.toLocaleString()}`:'預算內'}</strong>
+          </div>
+        )):<p className="muted">尚未有成員在「家人偏好」填寫每人預算上限。</p>}
+        <hr style={{opacity:.15,margin:'12px 0'}}/>
+        {trip.budgets.length?trip.budgets.map((b:any)=><div className="budget-row" key={b.id}><span>{b.label}</span><strong>{b.currency} {Number(b.amount).toLocaleString()}</strong></div>):<div className="empty"><Wallet size={25}/><p>先記下機票、住宿或交通的大概費用，試算每人分攤與是否超支。</p></div>}
+      </section>
+    </div>
+  </>;
 }
 
 createRoot(document.getElementById('root')!).render(<App/>);
