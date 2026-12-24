@@ -1,5 +1,5 @@
-import {useState} from 'react';
-import {ArrowDown, ArrowUp, BedDouble, CalendarDays, Check, Clock, GripVertical, Navigation, Pencil, Plus, Sparkles, Trash2} from 'lucide-react';
+import {useEffect, useState} from 'react';
+import {ArrowDown, ArrowUp, BedDouble, CalendarDays, Check, Clock, GripVertical, Lock, Navigation, Pencil, Plus, Sparkles, Trash2} from 'lucide-react';
 
 const api = async (path: string, options: RequestInit = {}) => {
   const r = await fetch('/api' + path, {credentials: 'include', headers: {'Content-Type': 'application/json', ...(options.headers || {})}, ...options});
@@ -7,7 +7,16 @@ const api = async (path: string, options: RequestInit = {}) => {
   return r.json();
 };
 
-type Stop = {id: string; time: string; place: string; transport: string; duration: string; stay_duration: string; notes: string};
+type Stop = {id: string; time: string; place: string; transport: string; duration: string; stay_duration: string; notes: string; is_booking_anchor?: boolean};
+
+const TIMELINE_QUEUE_LINES = [
+  '正在幫大家挑選不用一直換飯店的基地…',
+  '正在對照 JR 與渡輪的接駁時刻…',
+  '正在估算每個景點要留多久才不會太趕…',
+  '正在把迷路與走錯月台的機率降到最低…',
+  '正在保留下午茶、買伴手禮與放空時間…',
+  '正在檢查晚上有沒有回不了飯店的路線…',
+];
 
 function emptyStop(): Stop {
   return {id: 's-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), time: '', place: '', transport: '', duration: '', stay_duration: '', notes: ''};
@@ -35,7 +44,14 @@ export default function Days({trip, t, refresh, flash}: any) {
   const [retDuration, setRetDuration] = useState('');
   const [stops, setStops] = useState<Stop[]>([emptyStop()]);
   const [aiBusy, setAiBusy] = useState(false);
+  const [queueIdx, setQueueIdx] = useState(0);
   const [dragInfo, setDragInfo] = useState<{dayId: string; index: number} | null>(null);
+
+  useEffect(() => {
+    if (!aiBusy) { setQueueIdx(0); return; }
+    const timer = setInterval(() => setQueueIdx(i => (i + 1) % TIMELINE_QUEUE_LINES.length), 1800);
+    return () => clearInterval(timer);
+  }, [aiBusy]);
 
   const openNew = () => {
     setEditingId(null);
@@ -152,7 +168,7 @@ export default function Days({trip, t, refresh, flash}: any) {
     try {
       const r = await api(`/trips/${trip.trip.id}/days/ai-draft`, {method: 'POST'});
       await refresh();
-      flash(r.provider === 'fallback' ? '已產生示範時間軸草案（可拖曳調整）' : `已由 AI 排出 ${r.count} 天時間軸`);
+      flash(r.provider === 'fallback' ? '已產生示範時間軸草案（可拖曳調整）' : '時間軸排定完成，準備出發！');
     } catch {
       flash('產生時間軸失敗，請稍後再試');
     } finally {
@@ -181,6 +197,15 @@ export default function Days({trip, t, refresh, flash}: any) {
           </button>
         </div>
       </div>
+
+      {aiBusy && (
+        <section className="panel ai-queue-box" style={{marginBottom: 16}}>
+          <div className="ai-spinner-ring" />
+          <strong>{TIMELINE_QUEUE_LINES[queueIdx]}</strong>
+          <div className="ai-indeterminate-bar"><span /></div>
+          <small className="muted">排程期間仍可自由切換分頁或查看其他資料</small>
+        </section>
+      )}
 
       {showForm && (
         <section className="panel day-editor-panel">
@@ -293,7 +318,11 @@ export default function Days({trip, t, refresh, flash}: any) {
                       <div className="tl-grip" title="可同日或跨日拖曳調整"><GripVertical size={15} /></div>
                       {stop.time && <span className="tl-time">{stop.time}</span>}
                       <div className="tl-stop-body">
-                        <strong>{stop.place}{stop.stay_duration && <span className="stay-pill">停留 {stop.stay_duration}</span>}</strong>
+                        <strong>
+                          {stop.place}
+                          {stop.is_booking_anchor && <span className="anchor-pill"><Lock size={11} /> 已下訂錨點</span>}
+                          {stop.stay_duration && <span className="stay-pill">停留 {stop.stay_duration}</span>}
+                        </strong>
                         {stop.notes && <small>{stop.notes}</small>}
                       </div>
                       <div className="tl-move-btns">

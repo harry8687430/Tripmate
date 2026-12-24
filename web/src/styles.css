@@ -109,3 +109,24 @@ html[data-theme='dark']{--bg:#151a22;--surface:#202731;--surface-soft:#29313d;--
 
 .stay-pill{margin-left:8px;font-size:11px;font-weight:600;padding:2px 7px;border-radius:999px;background:rgba(245,158,11,.14);color:#d97706}
 .move-day-select{font-size:12px;padding:3px 6px;border-radius:8px;border:1px solid var(--line,rgba(128,128,128,.25));background:transparent;color:inherit;max-width:86px}
+
+/* AI Queue Loading Animation & Editable Summary */
+.ai-queue-box{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:28px 16px;text-align:center}
+.ai-spinner-ring{width:38px;height:38px;border-radius:999px;border:3px solid rgba(37,99,235,.2);border-top-color:#2563eb;animation:ai-spin .9s linear infinite}
+.ai-indeterminate-bar{width:100%;max-width:280px;height:6px;border-radius:999px;background:rgba(128,128,128,.2);overflow:hidden;position:relative}
+.ai-indeterminate-bar span{position:absolute;top:0;bottom:0;width:42%;border-radius:999px;background:linear-gradient(90deg,#2563eb,#f97316);animation:ai-slide 1.4s ease-in-out infinite}
+@keyframes ai-spin{to{transform:rotate(360deg)}}
+@keyframes ai-slide{0%{left:-45%}100%{left:105%}}
+.ai-edit-box{display:flex;flex-direction:column;gap:8px}
+.ai-textarea{width:100%;font-family:inherit;font-size:14px;line-height:1.6;padding:12px;border-radius:12px;border:1px solid var(--line,rgba(128,128,128,.28));background:var(--surface-2,rgba(128,128,128,.06));color:inherit;resize:vertical}
+
+.anchor-pill{display:inline-flex;align-items:center;gap:3px;margin-left:8px;font-size:11px;font-weight:600;padding:2px 7px;border-radius:999px;background:rgba(16,185,129,.15);color:#059669}
+
+/* Bookings Summary Cards */
+.booking-add-box{padding:12px;border-radius:12px;border:1px solid var(--line,rgba(128,128,128,.22));margin-bottom:14px;display:flex;flex-direction:column;gap:8px}
+.bookings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px}
+.booking-card{padding:12px 14px;border-radius:12px;border:1px solid var(--line,rgba(128,128,128,.22));background:var(--surface-2,rgba(128,128,128,.05));display:flex;flex-direction:column;gap:8px}
+.booking-card-head{display:flex;align-items:center;gap:8px}
+.booking-card-head strong{flex:1;min-width:0;font-size:15px}
+.booking-cat-pill{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(37,99,235,.12);color:#2563eb;white-space:nowrap}
+.booking-details{display:flex;flex-direction:column;gap:3px;font-size:13px}
