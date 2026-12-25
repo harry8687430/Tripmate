@@ -1242,7 +1242,7 @@ def ai_search_candidates(request: Request, trip_id: str):
         "推薦 4 至 6 個真實存在於該目的地的候選（涵蓋 restaurant, attraction, activity），"
         "每個物件含：category (restaurant|attraction|activity), name, area, summary, fits (適合誰或原因), conflicts (需注意的飲食/步行/排隊風險，無則空字串)。"
     )
-    user_msg = f"旅程簡報：\n{plan_brief(data)}\n\n請依成員的硬限制與軟條件推薦 4 至 6 個候選。"
+    user_msg = f"旅程簡報：\n{plan_brief(data, mode='candidates')}\n\n請依成員的硬限制與軟條件推薦 4 至 6 個候選。"
     provider = os.getenv("AI_PROVIDER", "mock")
     items = None
     used_provider = provider
@@ -1344,7 +1344,7 @@ def ai_suggest_lodging(request: Request, trip_id: str):
     top = sorted([c for c in data["candidates"] if c["status"] == "active"], key=lambda c: scores.get(c["id"], 0), reverse=True)[:6]
     top_txt = "、".join(f"{c['name']}({c['area'] or '未標'})" for c in top) or data["trip"]["destination"]
     sys_msg = "你是家庭旅遊住宿顧問，用繁體中文回答（150字以內）。根據高分景點位置與成員住宿偏好（如靠近車站、不想頻繁換住宿），建議住哪個區域、住幾晚與交通理由。"
-    user_msg = f"高分候選：{top_txt}\n\n成員與旅程簡報：\n{plan_brief(data)}"
+    user_msg = f"高分候選：{top_txt}\n\n成員與旅程簡報：\n{plan_brief(data, mode='lodging')}"
     provider = os.getenv("AI_PROVIDER", "mock")
     suggestion = ""
     try:
@@ -1962,7 +1962,9 @@ def _collect_group_summary(data, active_members):
     return lines, member_settings
 
 
-def plan_brief(data):
+def plan_brief(data: dict, mode: str = 'full') -> str:
+    if mode not in ('full', 'candidates', 'lodging'):
+        mode = 'full'
     trip = data["trip"]
     lines = [
         "## 旅程基本資訊",
@@ -1984,49 +1986,72 @@ def plan_brief(data):
     expectations = {p["member_id"]: p for p in data["trip_expectations"]}
     date_analysis = data.get("date_analysis") or {}
     effective_unavail_map = date_analysis.get("effective_unavailable") or {}
+    # 步數/預算上下限已由群組預檢彙整，個人段落不再重複
+    walk_grouped = any(member_settings[m["id"]][1].get("walking_max") for m in active_members)
+    budget_grouped = any(member_settings[m["id"]][1].get("budget_min") or member_settings[m["id"]][1].get("budget_max") for m in active_members)
+    show_member_unavail = mode == 'full' and len(active_members) <= 6
+    expect_keys = {
+        'full': [("trip_goal", "本次期望"), ("exception", "本次例外"), ("compromise", "願意妥協"), ("diet", "飲食備註"), ("lodging", "住宿備註")],
+        'candidates': [("trip_goal", "本次期望"), ("exception", "本次例外"), ("diet", "飲食備註")],
+        'lodging': [("exception", "本次例外"), ("compromise", "願意妥協"), ("lodging", "住宿備註")],
+    }[mode]
 
-    lines.append("\n## 成員個別條件")
+    member_lines = []
     for member in active_members:
         items, meta = member_settings[member["id"]]
         groups = {}
         for row in items.values():
             if row["severity"] == "neutral":
                 continue
-            polarity = CATEGORY_POLARITY.get(row["category"], "exclude")
             hard = row["severity"] == "unacceptable"
+            if mode == 'lodging' or (mode == 'candidates' and hard):
+                continue
+            if mode == 'full' and hard and not row["notes"]:
+                continue  # 群組預檢已列出，無 notes 者不重複
+            polarity = CATEGORY_POLARITY.get(row["category"], "exclude")
             title = {("exclude", True): "硬限制・絕對不能", ("exclude", False): "軟條件・盡量避開", ("include", True): "硬限制・一定要有", ("include", False): "軟條件・希望有"}[(polarity, hard)]
             groups.setdefault(title, []).append(row["label"] + (f"（{row['notes']}）" if row["notes"] else ""))
-        lines.append(f"\n成員：{member['name']}" + ("（發起人）" if member["role"] == "owner" else ""))
+        rows = []
         for title in ["硬限制・絕對不能", "硬限制・一定要有", "軟條件・盡量避開", "軟條件・希望有"]:
             if title in groups:
-                lines.append(f"- {title}：{'、'.join(groups[title])}")
-        if meta.get("walking_min") or meta.get("walking_max"):
-            lines.append(f"- 每日步數：{meta.get('walking_min', '?')}–{meta.get('walking_max', '?')} 步，偶爾最多 {meta.get('walking_occasional_max', '?')} 步")
-        if meta.get("preferred_days"):
-            lines.append(f"- 偏好旅遊天數：{meta['preferred_days']} 天")
-        if meta.get("budget_min") or meta.get("budget_max"):
-            lines.append(f"- 每人共同費用預算：{meta.get('budget_min', '?')}–{meta.get('budget_max', '?')} {trip['currency']}（含機票、住宿、交通、餐費、門票）")
-        eff_unavail = effective_unavail_map.get(member["id"], meta.get("unavailable_dates") or [])
-        if eff_unavail:
-            lines.append(f"- 無法配合日期（硬限制，含同伴綁定）：{'、'.join(sorted(eff_unavail))}")
-        if meta.get("maybe_dates"):
-            lines.append(f"- 勉強可以的日期：{'、'.join(sorted(meta['maybe_dates']))}")
+                rows.append(f"- {title}：{'、'.join(groups[title])}")
+        if mode == 'full' and not walk_grouped and (meta.get("walking_min") or meta.get("walking_max")):
+            rows.append(f"- 每日步數：{meta.get('walking_min', '?')}–{meta.get('walking_max', '?')} 步，偶爾最多 {meta.get('walking_occasional_max', '?')} 步")
+        if mode == 'full' and meta.get("preferred_days"):
+            rows.append(f"- 偏好旅遊天數：{meta['preferred_days']} 天")
+        if mode == 'full' and not budget_grouped and (meta.get("budget_min") or meta.get("budget_max")):
+            rows.append(f"- 每人共同費用預算：{meta.get('budget_min', '?')}–{meta.get('budget_max', '?')} {trip['currency']}（含機票、住宿、交通、餐費、門票）")
+        if show_member_unavail:
+            eff_unavail = effective_unavail_map.get(member["id"], meta.get("unavailable_dates") or [])
+            if eff_unavail:
+                rows.append(f"- 無法配合日期（硬限制，含同伴綁定）：{'、'.join(sorted(eff_unavail))}")
+        if mode != 'candidates' and meta.get("maybe_dates"):
+            rows.append(f"- 勉強可以的日期：{'、'.join(sorted(meta['maybe_dates']))}")
         exp = expectations.get(member["id"])
         if exp:
-            for key, label in [("trip_goal", "本次期望"), ("exception", "本次例外"), ("compromise", "願意妥協"), ("diet", "飲食備註"), ("lodging", "住宿備註")]:
+            for key, label in expect_keys:
                 if exp.get(key):
-                    lines.append(f"- {label}：{exp[key]}")
-    if data["ideas"]:
+                    rows.append(f"- {label}：{exp[key]}")
+        if rows:
+            member_lines.append(f"\n成員：{member['name']}" + ("（發起人）" if member["role"] == "owner" else ""))
+            member_lines.extend(rows)
+    if member_lines:
+        lines.append("\n## 成員個別條件")
+        lines += member_lines
+    if data["ideas"] and mode in ('full', 'candidates'):
         lines.append("\n## 成員提出的想法")
-        lines += [f"- {i['title']}" + (f"：{i['notes']}" if i["notes"] else "") + (f" {i['url']}" if i["url"] else "") for i in data["ideas"]]
-    if data["days"]:
+        if mode == 'candidates':
+            lines += [f"- {i['title']}" for i in data["ideas"]]
+        else:
+            lines += [f"- {i['title']}" + (f"：{i['notes']}" if i["notes"] else "") + (f" {i['url']}" if i["url"] else "") for i in data["ideas"]]
+    if mode == 'full' and data["days"]:
         lines.append("\n## 已排定的行程")
         lines += [f"- {d['day_date']} {d['title']}：{'、'.join(map(str, d['items']))}" for d in data["days"]]
-    if data["budgets"]:
+    if mode == 'full' and data["budgets"]:
         lines.append("\n## 預算項目")
         lines += [f"- {b['label']} {b['amount']} {b['currency']}" for b in data["budgets"]]
     # Only include trip_shared documents so private documents never leak into shared ai_runs
-    summaries = [d for d in data["documents"] if d.get("visibility") == "trip_shared" and d["summary"] and not d["summary"].startswith("尚未摘要")]
+    summaries = [d for d in data["documents"] if d.get("visibility") == "trip_shared" and d["summary"] and not d["summary"].startswith("尚未摘要")] if mode in ('full', 'lodging') else []
     if summaries:
         lines.append("\n## 共享文件摘要")
         lines += [f"- {d['filename']}：{d['summary']}" for d in summaries]
