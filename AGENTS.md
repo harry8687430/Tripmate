@@ -62,3 +62,4 @@
 - When adding a feature, keep provider-specific code out of UI components and business rules.
 - Maintain a usable fallback when AI is unavailable; existing itinerary data must remain viewable and editable.
 - For future store packaging, avoid browser-only assumptions in core flows and keep touch targets/mobile layout usable.
+- Git workflow: never edit directly on `main`; always create and work on a branch first. Related follow-up changes for the same topic can stay on the same branch, and always commit verified changes on the branch before reporting completion so every step is easy to revert.
