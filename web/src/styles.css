@@ -130,3 +130,13 @@ html[data-theme='dark']{--bg:#151a22;--surface:#202731;--surface-soft:#29313d;--
 .booking-card-head strong{flex:1;min-width:0;font-size:15px}
 .booking-cat-pill{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(37,99,235,.12);color:#2563eb;white-space:nowrap}
 .booking-details{display:flex;flex-direction:column;gap:3px;font-size:13px}
+
+/* Structured Booking KV & Inline Doc Summary Edit */
+.booking-kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;font-size:13px}
+.booking-kv div{display:flex;flex-direction:column;gap:1px}
+.booking-kv small{font-size:11px;opacity:.65}
+.booking-foot{margin-top:4px;padding-top:6px;border-top:1px dashed var(--line,rgba(128,128,128,.22))}
+.ai-check-tag{font-size:11px;color:#d97706}
+.manual-tag{font-size:11px;opacity:.7}
+.doc-edit-inline{display:flex;gap:6px;align-items:center;margin:4px 0;flex-wrap:wrap}
+.doc-edit-inline input{flex:1;min-width:180px}

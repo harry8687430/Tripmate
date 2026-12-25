@@ -348,7 +348,8 @@ class MockLoginIn(BaseModel):
 
 
 class DocumentVisibilityIn(BaseModel):
-    visibility: str
+    visibility: str | None = None
+    summary: str | None = None
 
 
 class StorageBackend:
@@ -1702,16 +1703,18 @@ def reanalyze_document(request: Request, trip_id: str, doc_id: str, background_t
 def update_document_visibility(request: Request, trip_id: str, doc_id: str, payload: DocumentVisibilityIn):
     user = require_user(request)
     viewer = require_trip_member(trip_id, user)
-    if payload.visibility not in {"private", "trip_shared"}:
+    if payload.visibility is not None and payload.visibility not in {"private", "trip_shared"}:
         raise HTTPException(422, "Invalid visibility")
     with db() as con:
         doc = con.execute("SELECT * FROM documents WHERE id=? AND trip_id=?", (doc_id, trip_id)).fetchone()
         if not doc:
             raise HTTPException(404, "Document not found")
         if doc["uploader_id"] != viewer["id"] and viewer["role"] != "owner":
-            raise HTTPException(403, "Only uploader or trip owner can change visibility")
-        con.execute("UPDATE documents SET visibility=? WHERE id=?", (payload.visibility, doc_id))
-    return {"ok": True, "document_id": doc_id, "visibility": payload.visibility}
+            raise HTTPException(403, "Only uploader or trip owner can update this document")
+        next_vis = payload.visibility if payload.visibility is not None else doc["visibility"]
+        next_sum = payload.summary.strip() if payload.summary is not None else doc["summary"]
+        con.execute("UPDATE documents SET visibility=?, summary=? WHERE id=?", (next_vis, next_sum, doc_id))
+    return {"ok": True, "document_id": doc_id, "visibility": next_vis, "summary": next_sum}
 
 
 @app.get("/api/trips/{trip_id}/documents/{doc_id}/download")
@@ -1757,6 +1760,24 @@ def add_booking(request: Request, trip_id: str, payload: BookingIn):
             (bid, trip_id, "", cat, payload.title.strip(), payload.booking_date.strip(), payload.end_date.strip(), payload.booking_time.strip(), payload.location.strip(), payload.party_size.strip(), payload.reference_code.strip(), payload.notes.strip(), viewer["name"], now()),
         )
     return {"ok": True, "booking_id": bid}
+
+
+@app.put("/api/trips/{trip_id}/bookings/{booking_id}")
+def update_booking(request: Request, trip_id: str, booking_id: str, payload: BookingIn):
+    user = require_user(request)
+    viewer = require_trip_member(trip_id, user)
+    cat = payload.category if payload.category in {"flight", "lodging", "ticket", "other"} else "other"
+    with db() as con:
+        existing = con.execute("SELECT id FROM bookings WHERE id=? AND trip_id=?", (booking_id, trip_id)).fetchone()
+        if not existing:
+            raise HTTPException(404, "Booking not found")
+        con.execute(
+            """UPDATE bookings
+               SET category=?, title=?, booking_date=?, end_date=?, booking_time=?, location=?, party_size=?, reference_code=?, notes=?, created_by=?
+               WHERE id=? AND trip_id=?""",
+            (cat, payload.title.strip(), payload.booking_date.strip(), payload.end_date.strip(), payload.booking_time.strip(), payload.location.strip(), payload.party_size.strip(), payload.reference_code.strip(), payload.notes.strip(), f"{viewer['name']}（已校正）", booking_id, trip_id),
+        )
+    return {"ok": True}
 
 
 @app.delete("/api/trips/{trip_id}/bookings/{booking_id}")

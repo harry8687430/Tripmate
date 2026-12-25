@@ -225,7 +225,10 @@ function Files({trip,t,memberId,isOwner,refresh,flash}:any){
   const [choice,setChoice]=useState<'trip_shared'|'private'>('trip_shared');
   const [bkCat,setBkCat]=useState<'all'|'flight'|'lodging'|'ticket'>('all');
   const [showAddBk,setShowAddBk]=useState(false);
+  const [editingBkId,setEditingBkId]=useState<string|null>(null);
   const [bk,setBk]=useState({category:'flight',title:'',booking_date:'',end_date:'',booking_time:'',location:'',party_size:'',reference_code:'',notes:''});
+  const [editingDocId,setEditingDocId]=useState<string|null>(null);
+  const [docSummaryDraft,setDocSummaryDraft]=useState('');
   const hasAnalyzing=trip.documents.some((d:any)=>String(d.summary||'').startsWith('正在由 AI 背景'));
   useEffect(()=>{
     if(!hasAnalyzing)return;
@@ -271,13 +274,30 @@ function Files({trip,t,memberId,isOwner,refresh,flash}:any){
     await refresh();
     flash('已開始 AI 背景分析，稍後自動更新結果');
   };
-  const addBooking=async()=>{
+  const saveBooking=async()=>{
     if(!bk.title.trim())return;
-    await api(`/trips/${trip.trip.id}/bookings`,{method:'POST',body:JSON.stringify(bk)});
+    if(editingBkId){
+      await api(`/trips/${trip.trip.id}/bookings/${editingBkId}`,{method:'PUT',body:JSON.stringify(bk)});
+      flash('已更新並校正預訂紀錄');
+    }else{
+      await api(`/trips/${trip.trip.id}/bookings`,{method:'POST',body:JSON.stringify(bk)});
+      flash('已新增預訂紀錄');
+    }
     setBk({category:'flight',title:'',booking_date:'',end_date:'',booking_time:'',location:'',party_size:'',reference_code:'',notes:''});
+    setEditingBkId(null);
     setShowAddBk(false);
     await refresh();
-    flash('已新增預訂紀錄');
+  };
+  const startEditBooking=(b:any)=>{
+    setEditingBkId(b.id);
+    setBk({category:b.category||'flight',title:b.title||'',booking_date:b.booking_date||'',end_date:b.end_date||'',booking_time:b.booking_time||'',location:b.location||'',party_size:b.party_size||'',reference_code:b.reference_code||'',notes:b.notes||''});
+    setShowAddBk(true);
+  };
+  const saveDocSummary=async(docId:string)=>{
+    await api(`/trips/${trip.trip.id}/documents/${docId}`,{method:'PATCH',body:JSON.stringify({summary:docSummaryDraft})});
+    setEditingDocId(null);
+    await refresh();
+    flash('已更新文件摘要');
   };
   const removeBooking=async(id:string)=>{
     await api(`/trips/${trip.trip.id}/bookings/${id}`,{method:'DELETE'});
@@ -299,7 +319,7 @@ function Files({trip,t,memberId,isOwner,refresh,flash}:any){
   <section className="panel bookings-summary-panel" style={{marginBottom:16}}>
     <div className="panel-title">
       <div><span className="section-kicker">BOOKING SUMMARY</span><h2>已預訂班機／住宿／票券總覽</h2><p className="muted">上傳訂單確認信後會自動整理日期、時間、地點、人數與訂單編號，也可手動補登。</p></div>
-      <button type="button" className="secondary" onClick={()=>setShowAddBk(!showAddBk)}><Plus size={15}/>手動補登</button>
+      <button type="button" className="secondary" onClick={()=>{setEditingBkId(null);setBk({category:'flight',title:'',booking_date:'',end_date:'',booking_time:'',location:'',party_size:'',reference_code:'',notes:''});setShowAddBk(!showAddBk);}}><Plus size={15}/>手動補登</button>
     </div>
     <div className="questionnaire-tabs" style={{marginBottom:12}}>
       {[['all','全部'],['flight','班機'],['lodging','住宿'],['ticket','門票／票券']].map(([k,lbl])=>(
@@ -324,28 +344,34 @@ function Files({trip,t,memberId,isOwner,refresh,flash}:any){
         <label>訂單編號<input value={bk.reference_code} onChange={e=>setBk({...bk,reference_code:e.target.value})} placeholder="選填"/></label>
         <label>重要備註<input value={bk.notes} onChange={e=>setBk({...bk,notes:e.target.value})} placeholder="選填"/></label>
       </div>
-      <div className="modal-actions"><button type="button" className="secondary" onClick={()=>setShowAddBk(false)}>取消</button><button type="button" className="primary" onClick={addBooking}><Check size={15}/>儲存預訂</button></div>
+      <div className="modal-actions"><button type="button" className="secondary" onClick={()=>{setShowAddBk(false);setEditingBkId(null);}}>取消</button><button type="button" className="primary" onClick={saveBooking}><Check size={15}/>{editingBkId?'儲存校正':'儲存預訂'}</button></div>
     </div>}
     {bookingsList.length?<div className="bookings-grid">
       {bookingsList.map((b:any)=><article className="booking-card" key={b.id}>
         <div className="booking-card-head">
           <span className="booking-cat-pill">{bkLabel[b.category]||'預訂'}</span>
           <strong>{b.title}</strong>
-          <button type="button" className="icon-btn" title="刪除" onClick={()=>removeBooking(b.id)}><Trash2 size={14}/></button>
+          <div className="file-actions">
+            <button type="button" className="icon-btn" title="編輯校正" onClick={()=>startEditBooking(b)}><Pencil size={14}/></button>
+            <button type="button" className="icon-btn" title="刪除" onClick={()=>removeBooking(b.id)}><Trash2 size={14}/></button>
+          </div>
         </div>
-        <div className="booking-details">
-          {(b.booking_date||b.end_date)&&<span>日期：{b.booking_date||'未定'}{b.end_date?` → ${b.end_date}`:''}</span>}
-          {b.booking_time&&<span>時間：{b.booking_time}</span>}
-          {b.party_size&&<span>人數：{b.party_size}</span>}
-          {b.location&&<span>地點：{b.location}</span>}
-          {b.reference_code&&<span>編號：{b.reference_code}</span>}
-          {b.notes&&<small className="muted">{b.notes}</small>}
+        <div className="booking-kv">
+          <div><small>日期</small><span>{b.booking_date||'未填'}{b.end_date?` → ${b.end_date}`:''}</span></div>
+          <div><small>時間</small><span>{b.booking_time||'未填'}</span></div>
+          <div><small>人數</small><span>{b.party_size||'未填'}</span></div>
+          <div><small>地點</small><span>{b.location||'未填'}</span></div>
+          <div><small>訂單編號</small><span>{b.reference_code||'—'}</span></div>
+          {b.notes&&<div><small>備註</small><span>{b.notes}</span></div>}
+        </div>
+        <div className="booking-foot">
+          <small className={b.created_by==='AI 自動整理'?'ai-check-tag':'manual-tag'}>{b.created_by==='AI 自動整理'?'AI 自動整理（請核對，點右上角鉛筆可校正）':b.created_by||'手動登錄'}</small>
         </div>
       </article>)}
     </div>:<p className="muted" style={{margin:0}}>尚無已整理的班機／住宿／票券資訊；上傳確認信 PDF 後會自動整理到此區。</p>}
   </section>
   <section className="panel file-panel"><div className="file-head"><FileText size={20}/><div><h2>旅程文件</h2><p>支援 PDF、JPG、PNG、WebP；可隨時切換僅自己可見或共享給家人。</p></div></div>
-  {trip.documents.length?trip.documents.map((d:any)=>{const canManage=d.uploader_id===memberId||isOwner; const shared=d.visibility==='trip_shared'; return <div className="file-row" key={d.id}><div className="file-icon"><FileText size={18}/></div><div className="file-meta"><strong>{d.filename}</strong><span>{d.summary}</span><small className={shared?'vis-badge shared':'vis-badge private'}>{shared?<><Unlock size={12}/> 共享給家人</>:<><Lock size={12}/> 僅自己與發起人可見</>}</small></div><div className="file-actions"><a className="icon-btn" title="檢視／下載" href={`/api/trips/${trip.trip.id}/documents/${d.id}/download`} target="_blank" rel="noreferrer"><Eye size={17}/></a><button className="icon-btn" title="重新 AI 分析（辨識訂單與更新行程／費用）" onClick={()=>reanalyze(d)}><Sparkles size={15}/></button>{canManage&&<button className="icon-btn" title={shared?'目前為共享給家人（點擊改為僅自己可見）':'目前為僅自己可見（點擊共享給家人）'} onClick={()=>toggleVisibility(d)}>{shared?<Unlock size={16}/>:<Lock size={16}/>}</button>}{canManage&&<button className="icon-btn" title="刪除" onClick={()=>removeDoc(d)}><Trash2 size={16}/></button>}</div></div>}):<div className="empty large-empty"><Upload size={28}/><p>上傳確認信、訂房紀錄或重要文件，需要時可選擇共享給家人。</p><label className="secondary upload">上傳第一份文件<input type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" onChange={upload} hidden/></label></div>}</section></>;
+  {trip.documents.length?trip.documents.map((d:any)=>{const canManage=d.uploader_id===memberId||isOwner; const shared=d.visibility==='trip_shared'; const isEditingDoc=editingDocId===d.id; return <div className="file-row" key={d.id}><div className="file-icon"><FileText size={18}/></div><div className="file-meta"><strong>{d.filename}</strong>{isEditingDoc?<div className="doc-edit-inline"><input value={docSummaryDraft} onChange={e=>setDocSummaryDraft(e.target.value)} placeholder="輸入校正後的文件重點摘要"/><button type="button" className="primary" onClick={()=>saveDocSummary(d.id)}>儲存</button><button type="button" className="secondary" onClick={()=>setEditingDocId(null)}>取消</button></div>:<span>{d.summary}</span>}<small className={shared?'vis-badge shared':'vis-badge private'}>{shared?<><Unlock size={12}/> 共享給家人</>:<><Lock size={12}/> 僅自己與發起人可見</>}</small></div><div className="file-actions"><a className="icon-btn" title="檢視／下載" href={`/api/trips/${trip.trip.id}/documents/${d.id}/download`} target="_blank" rel="noreferrer"><Eye size={17}/></a>{canManage&&<button className="icon-btn" title="編輯校正摘要" onClick={()=>{setEditingDocId(d.id);setDocSummaryDraft(d.summary||'');}}><Pencil size={15}/></button>}<button className="icon-btn" title="重新 AI 分析（辨識訂單與更新行程／費用）" onClick={()=>reanalyze(d)}><Sparkles size={15}/></button>{canManage&&<button className="icon-btn" title={shared?'目前為共享給家人（點擊改為僅自己可見）':'目前為僅自己可見（點擊共享給家人）'} onClick={()=>toggleVisibility(d)}>{shared?<Unlock size={16}/>:<Lock size={16}/>}</button>}{canManage&&<button className="icon-btn" title="刪除" onClick={()=>removeDoc(d)}><Trash2 size={16}/></button>}</div></div>}):<div className="empty large-empty"><Upload size={28}/><p>上傳確認信、訂房紀錄或重要文件，需要時可選擇共享給家人。</p><label className="secondary upload">上傳第一份文件<input type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" onChange={upload} hidden/></label></div>}</section></>;
 }
 
 function Budget({trip,t,refresh,flash}:any){
